@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+/* Names follow shadcn, so beUI components pick these up without changes. */
+:root {
+  color-scheme: light;
+
+  --background: oklch(0.985 0.002 250);
+  --card: oklch(1 0 0);
+  --muted: oklch(0.96 0.005 250);
+  --foreground: oklch(0.24 0.022 256);
+  --muted-foreground: oklch(0.47 0.02 256);
+  --border: oklch(0.905 0.006 250);
+  --input: oklch(0.63 0.015 250);
+  --border-strong: var(--input);
+
+  --primary: oklch(0.45 0.145 256);
+  --primary-hover: oklch(0.385 0.13 256);
+  --primary-foreground: oklch(0.99 0.004 250);
+  --primary-soft: oklch(0.955 0.018 250);
+  --ring: oklch(0.45 0.145 256);
+
+  --success: oklch(0.47 0.11 155);
+  --warning: oklch(0.49 0.1 70);
+  --destructive: oklch(0.5 0.18 27);
+
+  --shadow-raised:
+    0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px 0 oklch(0 0 0 / 0.04);
+}
+
+@theme inline {
+  --font-sans: var(--font-instrument), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-spline-mono), ui-monospace, monospace;
+
+  --color-background: var(--background);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-border-strong: var(--border-strong);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-destructive: var(--destructive);
+
+  --shadow-raised: var(--shadow-raised);
+}
+
+@theme {
+  --text-display: clamp(2.375rem, 1.6rem + 3.4vw, 3.75rem);
+  --text-display--line-height: 1.05;
+  --text-display--letter-spacing: -0.025em;
+  --text-display--font-weight: 700;
+  --text-title: 1.75rem;
+  --text-title--line-height: 1.2;
+  --text-title--letter-spacing: -0.018em;
+  --text-title--font-weight: 700;
+  --text-heading: 1.1875rem;
+  --text-heading--line-height: 1.3;
+  --text-heading--letter-spacing: -0.008em;
+  --text-heading--font-weight: 650;
+  --text-body: 1rem;
+  --text-body--line-height: 1.6;
+  --text-ui: 0.9375rem;
+  --text-ui--line-height: 1.45;
+  --text-caption: 0.8125rem;
+  --text-caption--line-height: 1.45;
+
+  --radius-control: 0.625rem;
+  --radius-panel: 1rem;
+  --ease-settle: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-size-adjust: 100%;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+  }
+  h1, h2, h3 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection { background: oklch(0.88 0.06 250); }
+  a, button, label, [role="tab"] { -webkit-tap-highlight-color: transparent; }
+  button:not(:disabled), [type="radio"], [type="range"] { cursor: pointer; }
+}
+
+@utility measure {
+  max-width: 65ch;
+}
+
+@utility link {
+  color: var(--primary);
+  text-decoration-line: underline;
+  text-decoration-color: color-mix(in oklab, var(--primary) 35%, transparent);
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: from-font;
+  @media (hover: hover) {
+    &:hover { text-decoration-color: currentColor; }
+  }
+}

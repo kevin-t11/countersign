@@ -1,0 +1,87 @@
+import { all, one, type Db } from "./db.ts";
+import type { ConsentEvent, Customer, Kind, Message, Wording } from "./types.ts";
+
+export const listCustomers = (db: Db) => all<Pick<Customer, "id" | "name">>(db, "select id, name from customers order by name");
+
+export type Outcome = "sent" | "held" | "refused";
+export const OUTCOMES: readonly Outcome[] = ["sent", "held", "refused"];
+
+const WHERE: Record<Outcome, string> = {
+  sent: "status in ('sending', 'sent', 'delivered', 'failed') or (status = 'queued' and held = 0)",
+  held: "status = 'queued' and held = 1",
+  refused: "status = 'refused'",
+};
+
+export type MessageRow = Pick<
+  Message, "id" | "to_number" | "kind" | "sent_body" | "status" | "reason" | "held" | "send_after" | "created_at" | "consent_event_id"
+>;
+
+export const PAGE_SIZE = 25;
+
+/** One page, newest first. `before` is the time of the last text on the page above. */
+export function listMessages(db: Db, customerId: string, outcome: Outcome | null, before: number | null): { texts: MessageRow[]; next: number | null } {
+  const rows = all<MessageRow>(
+    db, `select id, to_number, kind, sent_body, status, reason, held, send_after, created_at, consent_event_id from messages
+         where customer_id = ? and created_at < ? ${outcome ? `and (${WHERE[outcome]})` : ""} order by created_at desc limit ?`,
+    customerId, before ?? Number.MAX_SAFE_INTEGER, PAGE_SIZE + 1,
+  );
+  const texts = rows.slice(0, PAGE_SIZE);
+  return { texts, next: rows.length > PAGE_SIZE ? texts.at(-1)!.created_at : null };
+}
+
+export type Counts = Record<Outcome, number> & { all: number; proven: number };
+
+export function countMessages(db: Db, customerId: string): Counts {
+  return one<Counts>(
+    db, `select count(*) as "all", count(*) filter (where ${WHERE.sent}) as sent, count(*) filter (where ${WHERE.held}) as held,
+         count(*) filter (where ${WHERE.refused}) as refused,
+         count(*) filter (where (${WHERE.sent}) and consent_event_id is not null) as proven from messages where customer_id = ?`, customerId,
+  )!;
+}
+
+export type PersonRow = { phone: string; reminders: number | null; marketing: number | null; since: number; source: ConsentEvent["source"] };
+
+export function listPeople(db: Db, customerId: string, search: string, limit = 60): PersonRow[] {
+  const digits = search.replace(/\D/g, "");
+  return all<PersonRow>(
+    db, `select n.phone, max(case when n.kind = 'reminders' then n.granted end) as reminders,
+         max(case when n.kind = 'marketing' then n.granted end) as marketing, max(n.since) as since, e.source
+         from consent_now n join consent_events e on e.id = n.event_id
+         where n.customer_id = ? and n.phone like ? group by n.phone order by since desc limit ?`,
+    customerId, `%${digits}%`, limit,
+  );
+}
+
+export type HistoryRow = Omit<ConsentEvent, "customer_id" | "wording_id"> & { version: number | null };
+
+export const getHistory = (db: Db, customerId: string, phone: string) =>
+  all<HistoryRow>(
+    db, `select e.seq, e.id, e.phone, e.kind, e.action, e.source, e.wording, e.page_url, e.ip, e.user_agent, e.note, e.happened_at,
+         e.recorded_at, e.prev_hash, e.hash, w.version from consent_events e left join wordings w on w.id = e.wording_id
+         where e.customer_id = ? and e.phone = ? order by e.happened_at desc, e.seq desc`, customerId, phone,
+  );
+
+export const listTextsTo = (db: Db, customerId: string, phone: string) =>
+  all<MessageRow>(
+    db, `select id, to_number, kind, sent_body, status, reason, held, send_after, created_at, consent_event_id from messages
+         where customer_id = ? and to_number = ? order by created_at desc limit 20`, customerId, phone,
+  );
+
+export type WordingRow = Wording & { people: number };
+
+export const listWordings = (db: Db, customerId: string) =>
+  all<WordingRow>(
+    db, `select w.*, (select count(distinct phone) from consent_events where wording_id = w.id) as people
+         from wordings w where w.customer_id = ? order by w.kind desc, w.version desc`, customerId,
+  );
+
+export type HookRow = { id: string; event: string; status: string; attempts: number; last_response: string | null; created_at: number };
+
+export function getWebhook(db: Db) {
+  return {
+    endpoint: one<{ url: string }>(db, "select url from webhook_endpoint") ?? null,
+    events: all<HookRow>(db, "select id, event, status, attempts, last_response, created_at from webhook_events order by created_at desc limit 20"),
+  };
+}
+
+export type { Kind };

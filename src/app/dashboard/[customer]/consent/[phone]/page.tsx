@@ -8,6 +8,7 @@ import { Result } from "@/components/result";
 import { ArrowLeftIcon } from "@/components/ui/icons";
 import { formatPhone, fullTime, zoneOf } from "@/lib/format";
 import { KIND_LABEL, SOURCE_LABEL } from "@/lib/words";
+import { getConfig } from "@/server/config";
 import { decide } from "@/server/consent";
 import { loadCustomer } from "@/server/page-data";
 import { getHistory, listTextsTo, type HistoryRow } from "@/server/queries";
@@ -57,7 +58,7 @@ export default async function PersonPage({ params }: PageProps<"/dashboard/[cust
           description={allowed.length > 0
             ? `${customer.name} can send this person ${allowed.map((kind) => KIND_LABEL[kind].toLowerCase()).join(" and ")}.`
             : `${customer.name} can’t text this person.`}
-          action={allowed.length > 0 ? <StopButton customerId={customer.id} phone={phone} /> : null}
+          action={allowed.length > 0 && !getConfig() ? <StopButton customerId={customer.id} phone={phone} /> : null}
         />
       </div>
       <Section title="History" description="Newest first. New events are added on top, and nothing here is ever changed.">

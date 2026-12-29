@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
-import { ready } from "../src/server/carriers/ready.ts";
+import { ready } from "../src/server/providers/ready.ts";
 import { all, one } from "../src/server/db.ts";
 import { receiveText } from "../src/server/messages.ts";
 import { ApiError } from "../src/server/types.ts";
@@ -77,7 +77,7 @@ test("the Ready adapter sends what Ready's docs ask for and reads its answers", 
   const carrier = ready({ apiKey: "rsms_test_x", baseUrl: url, subAccountFor: () => "4812" });
   const text = (n: number) => ({ id: `msg_${n}`, customer_id: "bella-salon", to: person(n), from: SALON_NUMBER, body: "Hello" });
   assert.deepEqual(await carrier.send([text(1), text(2), text(3)]), [
-    { id: "msg_1", outcome: "accepted" },
+    { id: "msg_1", outcome: "accepted", carrierId: "1790" },
     { id: "msg_2", outcome: "rejected", reason: "landline_no_sms" },
     { id: "msg_3", outcome: "retry", reason: "provider_busy" },
   ]);

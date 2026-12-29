@@ -10,7 +10,8 @@ export const SCHEMA = `
 create table if not exists customers (
   id text primary key,
   name text not null,
-  from_number text not null,
+  -- The number texts go out from. Null until the customer has one.
+  from_number text,
   texts_per_second integer not null default 10,
   next_claim_at integer not null default 0,
   created_at integer not null
@@ -86,6 +87,8 @@ create table if not exists messages (
   status text not null check (status in ('queued', 'sending', 'sent', 'delivered', 'failed', 'refused')),
   reason text,
   consent_event_id text references consent_events(id),
+  carrier_id text,
+  check_at integer,
   send_after integer not null,
   held integer not null default 0,
   attempts integer not null default 0,
@@ -99,6 +102,40 @@ create index if not exists messages_due on messages (customer_id, send_after) wh
 create index if not exists messages_leased on messages (lease_until) where status = 'sending';
 create index if not exists messages_recent on messages (customer_id, created_at desc);
 create index if not exists messages_consent on messages (consent_event_id);
+create index if not exists messages_carrier on messages (carrier_id) where carrier_id is not null;
+create index if not exists messages_check on messages (check_at) where check_at is not null;
+
+create table if not exists phone_numbers (
+  phone text primary key,
+  customer_id text not null references customers(id),
+  status text not null check (status in ('pending', 'active', 'failed')),
+  -- Whether the carriers have linked this number to the customer's registration.
+  link text not null default 'none' check (link in ('none', 'pending', 'linked', 'failed')),
+  test_mode integer not null default 0,
+  provider_id text,
+  reason text,
+  check_at integer,
+  created_at integer not null
+) strict;
+create index if not exists phone_numbers_customer on phone_numbers (customer_id);
+
+create table if not exists registrations (
+  customer_id text primary key references customers(id),
+  details text not null,
+  stage text not null check (stage in ('brand', 'campaign', 'approved', 'rejected')),
+  brand_id text,
+  campaign_id text,
+  attempt integer not null default 1,
+  reason text,
+  check_at integer,
+  submitted_at integer not null,
+  updated_at integer not null
+) strict;
+
+create table if not exists carrier_events (
+  id text primary key,
+  received_at integer not null
+) strict, without rowid;
 
 create table if not exists idempotency_keys (
   customer_id text not null,
@@ -128,4 +165,32 @@ create table if not exists webhook_events (
   created_at integer not null
 ) strict;
 create index if not exists webhook_events_due on webhook_events (next_attempt_at) where status = 'pending';
+`;
+
+export const SCHEMA_VERSION = 1;
+
+/**
+ * Brings a version 0 database up to date without touching the consent log.
+ * Its customers were all demo customers with a working number, so they arrive
+ * with that number linked and an approved registration.
+ */
+export const FROM_VERSION_0 = `
+create table customers_new (
+  id text primary key,
+  name text not null,
+  from_number text,
+  texts_per_second integer not null default 10,
+  next_claim_at integer not null default 0,
+  created_at integer not null
+) strict;
+insert into customers_new select id, name, from_number, texts_per_second, next_claim_at, created_at from customers;
+drop table customers;
+alter table customers_new rename to customers;
+alter table messages add column carrier_id text;
+alter table messages add column check_at integer;
+`;
+
+export const FILL_FROM_VERSION_0 = `
+insert into phone_numbers (phone, customer_id, status, link, created_at) select from_number, id, 'active', 'linked', created_at from customers;
+insert into registrations (customer_id, details, stage, submitted_at, updated_at) select id, '{}', 'approved', created_at, created_at from customers;
 `;

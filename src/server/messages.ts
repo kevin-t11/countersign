@@ -2,6 +2,7 @@ import { priceMicros } from "../lib/pricing.ts";
 import { decide, decideFrom, matchesHash, revokeInTx } from "./consent.ts";
 import { all, one, run, tx, type Db } from "./db.ts";
 import { newId, sha256, stableJson } from "./ids.ts";
+import type { Final } from "./providers/types.ts";
 import { allowedClock, nextAllowed } from "./quiet-hours.ts";
 import { countSegments, isStop, toE164, withStopLine } from "./text.ts";
 import { ApiError, isKind, KINDS, type ConsentEvent, type Customer, type Kind, type Message } from "./types.ts";
@@ -16,6 +17,17 @@ export function getCustomer(db: Db, id: string): Customer {
   const customer = one<Customer>(db, "select * from customers where id = ?", id);
   if (!customer) throw new ApiError(404, "customer_not_found", "No customer has that id.", "Check the X-Sub-Account-Id header.");
   return customer;
+}
+
+/** A text needs a number the carriers know. Throws with the step that is missing. */
+function requireSender(db: Db, customer: Customer): Customer & { from_number: string } {
+  const { from_number: from } = customer;
+  if (!from) throw new ApiError(409, "number_missing", `${customer.name} has no phone number yet.`, "Get one on the Setup page.");
+  const number = one<{ link: string; test_mode: number }>(db, "select link, test_mode from phone_numbers where phone = ?", from);
+  if (number?.link !== "linked" && !number?.test_mode) {
+    throw new ApiError(409, "registration_missing", `The carriers haven't approved ${customer.name} yet.`, "Finish registration on the Setup page. Most approvals take a few days.");
+  }
+  return { ...customer, from_number: from };
 }
 
 type Draft = { to: string; body: string; kind: Kind; sentBody: string; segments: number };
@@ -38,7 +50,7 @@ function checkDraft(input: { to?: unknown; body?: unknown; kind?: unknown }): Dr
 const INSERT = `insert into messages (id, customer_id, to_number, from_number, kind, body, sent_body, segments, status, reason,
   consent_event_id, send_after, held, price_micros, created_at, finished_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
-function insert(db: Db, customer: Customer, draft: Draft, now: number, sendAfter: number, consentId: string | null, reason: string | null): string {
+function insert(db: Db, customer: Customer & { from_number: string }, draft: Draft, now: number, sendAfter: number, consentId: string | null, reason: string | null): string {
   const id = newId("msg");
   run(
     db, INSERT, id, customer.id, draft.to, customer.from_number, draft.kind, draft.body, draft.sentBody, draft.segments,
@@ -56,7 +68,7 @@ function insert(db: Db, customer: Customer, draft: Draft, now: number, sendAfter
 export function sendText(
   db: Db, customerId: string, input: { to?: unknown; body?: unknown; kind?: unknown }, key: string | null, now = Date.now(),
 ): Answer & { replayed: boolean } {
-  const customer = getCustomer(db, customerId);
+  const customer = requireSender(db, getCustomer(db, customerId));
   const draft = checkDraft(input);
   const requestHash = sha256(stableJson({ to: draft.to, body: draft.body, kind: draft.kind }));
   if (key && key.length > 255) throw new ApiError(400, "idempotency_key_too_long", "Idempotency-Key is over 255 characters.", "Use a UUID.");
@@ -101,7 +113,7 @@ export function sendText(
 export function sendBulk(
   db: Db, customerId: string, input: { recipients?: unknown; body?: unknown; kind?: unknown }, now = Date.now(),
 ): Answer {
-  const customer = getCustomer(db, customerId);
+  const customer = requireSender(db, getCustomer(db, customerId));
   if (!Array.isArray(input.recipients) || input.recipients.length === 0 || input.recipients.length > MAX_BULK) {
     throw new ApiError(400, "invalid_recipients", `recipients needs 1 to ${MAX_BULK} phone numbers.`, "Split a longer list into several calls.");
   }
@@ -145,7 +157,7 @@ export function previewText(db: Db, customerId: string, input: { to: string; kin
 /** A text from a person. STOP takes effect in the same transaction that stores it. */
 export function receiveText(db: Db, input: { from: string; to: string; body: string }, now = Date.now()): { optedOut: boolean } {
   return tx(db, () => {
-    const customer = one<Customer>(db, "select * from customers where from_number = ?", input.to);
+    const customer = one<Customer>(db, "select c.* from customers c join phone_numbers p on p.customer_id = c.id where p.phone = ?", input.to);
     if (!customer) throw new ApiError(404, "number_not_found", "None of your customers has that number.", "Check the to number.");
     const optedOut = isStop(input.body);
     if (optedOut) revokeInTx(db, { customerId: customer.id, phone: input.from, source: "reply", note: input.body.trim() }, now);
@@ -154,13 +166,27 @@ export function receiveText(db: Db, input: { from: string; to: string; body: str
   });
 }
 
-export function recordDelivery(db: Db, id: string, status: "delivered" | "failed", reason: string | null, now = Date.now()) {
+/**
+ * Saves how a text ended. Reports can arrive twice, late or out of order, so
+ * only a text still on its way changes. The one exception is a failure that
+ * turns into a delivery, because some carriers try again by themselves.
+ */
+export function recordDelivery(db: Db, id: string, status: Final["status"], reason: string | null, now = Date.now()) {
   tx(db, () => {
+    const from = status === "delivered" ? "('sending', 'sent', 'failed')" : "('sending', 'sent')";
     const changed = run(
-      db, "update messages set status = ?, reason = ?, finished_at = ? where id = ? and status in ('sending', 'sent')", status, reason, now, id,
+      db, `update messages set status = ?, reason = ?, finished_at = ?, check_at = null where id = ? and status in ${from}`,
+      status === "unconfirmed" ? "sent" : status, reason, now, id,
     );
-    if (changed) emit(db, status === "delivered" ? "message_delivered" : "message_failed", { message_id: id, status, error_reason: reason }, now);
+    if (changed && status !== "unconfirmed") {
+      emit(db, status === "delivered" ? "message_delivered" : "message_failed", { message_id: id, status, error_reason: reason }, now);
+    }
   });
+}
+
+export function recordByCarrierId(db: Db, carrierId: string, { status, reason }: Final, now = Date.now()) {
+  const message = one<{ id: string }>(db, "select id from messages where carrier_id = ?", carrierId);
+  if (message) recordDelivery(db, message.id, status, reason, now);
 }
 
 export type Proof = {

@@ -1,5 +1,5 @@
 /** One worker process for worker.test.ts. Time moves a second per loop so the per-second limit doesn't slow the test. */
-import type { Outgoing } from "../src/server/carriers/types.ts";
+import type { Outgoing } from "../src/server/providers/types.ts";
 import { one, openDb } from "../src/server/db.ts";
 import { claim, dispatch } from "../src/server/worker.ts";
 

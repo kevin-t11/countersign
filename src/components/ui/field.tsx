@@ -42,6 +42,18 @@ export function TextArea({ label, hint, className, ...props }: ComponentProps<"t
   );
 }
 
+export function SelectField({ label, options, className, ...props }: ComponentProps<"select"> & { label: string; options: readonly { value: string; label: string }[] }) {
+  const id = useId();
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className={LABEL}>{label}</label>
+      <select id={id} className={cn("min-h-11 w-full rounded-control border border-input bg-card px-3 text-base sm:text-ui", className)} {...props}>
+        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </div>
+  );
+}
+
 export type Option<T extends string> = { value: T; label: string };
 
 /** A few choices side by side. Native radios, so arrow keys and form data work without extra code. */

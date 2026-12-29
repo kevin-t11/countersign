@@ -12,5 +12,5 @@ export const loadCustomer = cache(async (id: string) => {
   const db = getDb();
   const customer = one<Customer>(db, "select * from customers where id = ?", id);
   if (!customer) notFound();
-  return { db, customer, zone: zoneOf(customer.from_number) };
+  return { db, customer, zone: customer.from_number ? zoneOf(customer.from_number) : "America/New_York" };
 });

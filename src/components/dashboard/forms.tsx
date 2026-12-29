@@ -14,13 +14,13 @@ import { ActionForm } from "./form";
 const KINDS = [{ value: "reminders", label: "Reminders" }, { value: "marketing", label: "Marketing" }] as const;
 const kindOf = (value: string | undefined): Kind => (value === "marketing" ? "marketing" : "reminders");
 
-export function SendForm({ customerId, phone }: { customerId: string; phone?: string }) {
+export function SendForm({ customerId, isLive }: { customerId: string; isLive: boolean }) {
   return (
-    <Panel trigger="Send a text" title="Send a text" description="This runs the real checks. A simulated carrier takes it from there, so nobody gets a text.">
+    <Panel trigger="Send a text" title="Send a text" description={isLive ? "This is a real text. It costs money and arrives on a real phone." : "This runs the real checks. A simulated carrier takes it from there, so nobody gets a text."}>
       <ActionForm action={sendAction.bind(null, customerId)} submit="Send text" pending="Checking…">
         {(values) => (
           <>
-            <TextField label="Phone number" name="phone" type="tel" autoComplete="off" placeholder="(512) 555-0142" defaultValue={values.phone ?? phone} hint="Try a number from the Consent page, then one that isn’t there." />
+            <TextField label="Phone number" name="phone" type="tel" autoComplete="off" placeholder="(512) 555-0142" defaultValue={values.phone} hint={isLive ? "The person has to have a consent record." : "Try a number from the Consent page, then one that isn’t there."} />
             <Choice label="Kind of text" name="kind" options={KINDS} defaultValue={kindOf(values.kind)} />
             <TextArea label="Text" name="body" placeholder="Your haircut is tomorrow at 3 PM." defaultValue={values.body} />
           </>

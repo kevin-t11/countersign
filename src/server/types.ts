@@ -8,7 +8,7 @@ export const isKind = (value: unknown): value is Kind => value === "reminders" |
 export type Customer = {
   id: string;
   name: string;
-  from_number: string;
+  from_number: string | null;
   texts_per_second: number;
   created_at: number;
 };

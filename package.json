@@ -11,7 +11,7 @@
     "test": "node --no-warnings --test \"tests/*.test.ts\"",
     "load": "node --no-warnings scripts/load-test.ts",
     "load:http": "node --no-warnings scripts/load-test-http.ts",
-    "worker": "node --no-warnings scripts/worker.ts",
+    "worker": "node --no-warnings --env-file-if-exists=.env.local scripts/worker.ts",
     "reset": "node --no-warnings scripts/reset.ts"
   },
   "dependencies": {

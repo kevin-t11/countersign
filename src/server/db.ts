@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
-import { SCHEMA } from "./schema.ts";
+import { FILL_FROM_VERSION_0, FROM_VERSION_0, SCHEMA, SCHEMA_VERSION } from "./schema.ts";
 
 export type Db = DatabaseSync;
 
@@ -43,7 +43,17 @@ export function tx<T>(db: Db, work: () => T): T {
 export function openDb(path: string): Db {
   if (path !== ":memory:") mkdirSync(dirname(resolve(path)), { recursive: true });
   const db = new DatabaseSync(path);
-  db.exec("pragma busy_timeout = 5000; pragma journal_mode = wal; pragma synchronous = normal; pragma foreign_keys = on;");
-  db.exec(SCHEMA);
+  db.exec("pragma busy_timeout = 5000; pragma journal_mode = wal; pragma synchronous = normal;");
+  const { user_version: version } = db.prepare("pragma user_version").get() as { user_version: number };
+  const isOld = version === 0 && db.prepare("select 1 from sqlite_master where name = 'customers'").get() !== undefined;
+  // Replacing a table that others point at needs foreign keys off, which can only be set outside a transaction.
+  db.exec("pragma foreign_keys = off");
+  tx(db, () => {
+    if (isOld) db.exec(FROM_VERSION_0);
+    db.exec(SCHEMA);
+    if (isOld) db.exec(FILL_FROM_VERSION_0);
+    db.exec(`pragma user_version = ${SCHEMA_VERSION}`);
+  });
+  db.exec("pragma foreign_keys = on");
   return db;
 }

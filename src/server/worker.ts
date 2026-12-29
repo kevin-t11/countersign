@@ -1,10 +1,14 @@
 import { all, one, run, tx, type Db } from "./db.ts";
-import type { Carrier, Outgoing } from "./carriers/types.ts";
+import type { Carrier, Outgoing } from "./providers/types.ts";
+import { recordDelivery } from "./messages.ts";
+import { advance } from "./onboarding.ts";
 import { allowedClock } from "./quiet-hours.ts";
 import type { Kind } from "./types.ts";
 import { deliverDue, emit } from "./webhooks.ts";
 
-const LEASE = 60_000;
+const MINUTE = 60_000;
+const LEASE = MINUTE;
+const GIVE_UP = 72 * 60 * MINUTE;
 const MAX_ATTEMPTS = 5;
 
 type Due = Outgoing & { kind: Kind; granted: number | null };
@@ -64,14 +68,18 @@ export function releaseExpired(db: Db, now = Date.now()): number {
   return run(db, "update messages set status = 'queued', lease_until = null where status = 'sending' and lease_until < ?", now);
 }
 
-export async function dispatch(db: Db, carrier: Carrier, texts: Outgoing[]): Promise<void> {
+export async function dispatch(db: Db, carrier: Carrier, texts: Outgoing[], firstCheck = MINUTE): Promise<void> {
   if (texts.length === 0) return;
   const results = await carrier.send(texts);
   const now = Date.now();
   tx(db, () => {
     for (const result of results) {
       if (result.outcome === "accepted") {
-        run(db, "update messages set status = 'sent', sent_at = ?, lease_until = null where id = ? and status = 'sending'", now, result.id);
+        const checkAt = carrier.check && result.carrierId ? now + firstCheck : null;
+        run(
+          db, "update messages set status = 'sent', sent_at = ?, carrier_id = ?, check_at = ?, lease_until = null where id = ? and status = 'sending'",
+          now, result.carrierId ?? null, checkAt, result.id,
+        );
         continue;
       }
       const message = one<{ attempts: number }>(db, "select attempts from messages where id = ? and status = 'sending'", result.id);
@@ -89,14 +97,37 @@ export async function dispatch(db: Db, carrier: Carrier, texts: Outgoing[]): Pro
   });
 }
 
+/**
+ * Asks the carrier about texts nobody reported on. Telnyx repeats a missed
+ * webhook only once, right away, so a restart at the wrong moment would
+ * otherwise leave a text "on its way" for good.
+ */
+export async function askAboutTexts(db: Db, carrier: Carrier, now = Date.now(), limit = 25): Promise<number> {
+  if (!carrier.check || !one(db, "select 1 from messages where check_at <= ? limit 1", now)) return 0;
+  const due = all<{ id: string; carrier_id: string; sent_at: number }>(
+    db, `update messages set check_at = ? + min(max(? - sent_at, 3000), ?) where id in
+         (select id from messages where check_at <= ? order by check_at limit ?) returning id, carrier_id, sent_at`,
+    now, now, 30 * MINUTE, now, limit,
+  );
+  await Promise.all(due.map(async (text) => {
+    const final = await carrier.check!(text.carrier_id).catch(() => null);
+    if (final) recordDelivery(db, text.id, final.status, final.reason);
+    else if (now - text.sent_at > GIVE_UP) recordDelivery(db, text.id, "unconfirmed", "unconfirmed");
+  }));
+  return due.length;
+}
+
 /** Runs until stopped. Safe to run in several processes against one database. */
-export function startWorker(db: Db, carrier: Carrier, idleMs = 200): () => Promise<void> {
+export function startWorker(db: Db, carrier: Carrier, options: { idleMs?: number; firstCheck?: number } = {}): () => Promise<void> {
+  const { idleMs = 200, firstCheck = MINUTE } = options;
   let stopped = false;
   const loop = async () => {
     while (!stopped) {
       try {
         const texts = claim(db);
-        await dispatch(db, carrier, texts);
+        await dispatch(db, carrier, texts, firstCheck);
+        await askAboutTexts(db, carrier);
+        if (carrier.onboarding) await advance(db, carrier.onboarding);
         const hooks = await deliverDue(db);
         releaseExpired(db);
         if (texts.length > 0 || hooks > 0) continue;

@@ -1,7 +1,7 @@
 /**
  * How many texts can one machine take in and hand over?
  * Runs the real gate, the real claim and a carrier that answers at once.
- *   npm run load
+ *   bun run load
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";

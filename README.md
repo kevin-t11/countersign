@@ -6,25 +6,25 @@ It's a working prototype. Out of the box a simulated carrier takes the texts, so
 
 ## Run it
 
-You need Node 22.18 or newer. There is no database to install.
+You need [Bun](https://bun.sh) 1.4.5 or newer. There is no database to install.
 
 ```bash
-npm install
+bun install
 ```
 
 ```bash
-npm run dev
+bun dev
 ```
 
 Open http://localhost:3000. The demo data creates itself the first time.
 
 | Command | What it does |
 |---|---|
-| `npm test` | 41 tests against a real database file, about two seconds |
-| `npm run load` | Speed of the checks and the worker |
-| `npm run load:http` | Speed of the API over HTTP. Run `npm run build` first |
-| `npm run typecheck`, `npm run lint` | Types and lint |
-| `npm run reset` | New demo data. Stop the server first |
+| `bun run test` | 41 tests against a real database file, about a second |
+| `bun run load` | Speed of the checks and the worker |
+| `bun run load:http` | Speed of the API over HTTP. Run `bun run build` first |
+| `bun run typecheck`, `bun run lint` | Types and lint |
+| `bun run reset` | New demo data. Stop the server first |
 
 ## Where things are
 
@@ -68,7 +68,7 @@ Real texts cost money and reach real phones, so the server won't start in live m
 
 1. Open an account at [Telnyx](https://telnyx.com), add a card, and create a messaging profile. Copy its id and an API key.
 2. Copy `.env.example` to `.env.local` and fill in the live part. Put your own phone in `SAFE_LIST`.
-3. Run `npm run dev`, open http://localhost:3000/dashboard and sign in with any user name and your `DASHBOARD_PASSWORD`.
+3. Run `bun dev`, open http://localhost:3000/dashboard and sign in with any user name and your `DASHBOARD_PASSWORD`.
 4. Add a customer. On its Setup page, buy a number and register the business.
 5. Record consent for your own phone, then send it a text.
 
@@ -86,7 +86,7 @@ The connection follows [Telnyx's published specification](https://github.com/tea
 |---|---|---|
 | `DATABASE_PATH` | `data/countersign.db`, or `data/live.db` in live mode | Demo and real data never share a file |
 | `DEMO` | on | `off` stops the demo data and closes the dashboard |
-| `WORKER` | on | `off` when you run `npm run worker` on its own |
+| `WORKER` | on | `off` when you run `bun run worker` on its own |
 | `CARRIER` | simulator | `telnyx` or `ready` switches on real texts |
 | `TELNYX_API_KEY`, `TELNYX_PROFILE_ID` | | Needed for `telnyx` |
 | `TELNYX_PUBLIC_KEY` | | Needed with `PUBLIC_URL`, to check that reports come from Telnyx |

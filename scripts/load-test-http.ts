@@ -1,7 +1,7 @@
 /**
  * The same question as load-test.ts, asked over HTTP. Starts its own server on
- * port 3199 with a throwaway database, so run `npm run build` first.
- *   npm run load:http
+ * port 3199 with a throwaway database, so run `bun run build` first.
+ *   bun run load:http
  */
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -13,7 +13,7 @@ const base = `http://localhost:${PORT}`;
 const headers = { "x-api-key": "cs_test_try_me", "x-sub-account-id": "bella-salon", "content-type": "application/json" };
 const folder = mkdtempSync(join(tmpdir(), "countersign-http-"));
 const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-p", PORT], {
-  env: { ...process.env, WORKER: "off", DATABASE_PATH: join(folder, "load.db") }, stdio: "ignore",
+  env: { ...process.env, CARRIER: "simulator", WORKER: "off", DATABASE_PATH: join(folder, "load.db") }, stdio: "ignore",
 });
 
 const post = (path: string, body: unknown, extra: Record<string, string> = {}) =>

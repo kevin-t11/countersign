@@ -86,7 +86,7 @@ test("four worker processes on one database send every text exactly once", async
   sendBulk(db, SALON, { recipients: people, body: "Hello", kind: "reminders" }, NOON);
 
   const sent = (await Promise.all(Array.from({ length: 4 }, () => new Promise<Outgoing[]>((resolve, reject) => {
-    const child = fork(new URL("./claim-loop.ts", import.meta.url), [path, String(NOON)], { execArgv: ["--no-warnings"] });
+    const child = fork(new URL("./claim-loop.ts", import.meta.url), [path, String(NOON)]);
     child.once("message", (texts) => resolve(texts as Outgoing[]));
     child.once("error", reject);
   })))).flat();

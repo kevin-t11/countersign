@@ -9,10 +9,10 @@ import { sendText } from "../src/server/messages.ts";
 import { addCustomer, addOwnNumber, advance, buyNumber, getRegistration, listNumbers, lookNow, register, searchNumbers, setTestMode } from "../src/server/onboarding.ts";
 import { countMessages } from "../src/server/queries.ts";
 import { isFromTelnyx, telnyx } from "../src/server/providers/telnyx.ts";
-import type { Carrier } from "../src/server/providers/types.ts";
+import { ProviderError, type Carrier } from "../src/server/providers/types.ts";
 import { guard } from "../src/server/runtime.ts";
 import { ApiError, type Message } from "../src/server/types.ts";
-import { askAboutTexts, claim, dispatch } from "../src/server/worker.ts";
+import { askAboutMessages, claim, dispatch } from "../src/server/worker.ts";
 import { agree, NOON, person, REMINDER_WORDING, SALON, SALON_NUMBER, setup, tempPath } from "./helpers.ts";
 import { telnyxMock } from "./telnyx-mock.ts";
 
@@ -92,9 +92,9 @@ test("a safe list stops every other phone, and the text never reaches the carrie
   for (const n of [1, 2]) sendText(db, SALON, { to: person(n), body: "Hello there", kind: "reminders" }, null, NOON);
   await dispatch(db, guard(carrier, new Set([person(1)])), claim(db, NOON));
   assert.deepEqual(mock.calls("POST", "/messages").map((hit) => hit.body.to), [person(1)]);
-  const stopped = one<Message>(db, "select * from messages where to_number = ?", person(2))!;
+  const stopped = one<Message>(db, "select * from messages where recipient = ?", person(2))!;
   assert.deepEqual([stopped.status, stopped.reason, stopped.price_micros], ["failed", "not_on_safe_list", 0]);
-  const { sent, refused } = countMessages(db, SALON);
+  const { sent, refused } = countMessages(db, SALON, "text");
   assert.deepEqual([sent, refused], [1, 1]);
 });
 
@@ -118,19 +118,19 @@ test("delivery reports and STOP replies arrive as events, once each", async () =
   await dispatch(db, carrier, claim(db, NOON));
   const finalized = (id: string, status: string, errors: unknown[] = []) =>
     ({ data: { event_type: "message.finalized", id, payload: { id: message(db).carrier_id, to: [{ phone_number: person(1), status }], errors } } });
-  assert.equal(handleTelnyx(db, finalized("e1", "delivered")), "done");
+  assert.equal(await handleTelnyx(db, carrier, finalized("e1", "delivered")), "done");
   assert.equal(message(db).status, "delivered");
-  assert.equal(handleTelnyx(db, finalized("e1", "delivery_failed")), "repeat");
-  handleTelnyx(db, finalized("e2", "delivery_failed", [{ code: "40320" }]));
+  assert.equal(await handleTelnyx(db, carrier, finalized("e1", "delivery_failed")), "repeat");
+  await handleTelnyx(db, carrier, finalized("e2", "delivery_failed", [{ code: "40320" }]));
   assert.equal(message(db).status, "delivered");
 
   const reply = { data: { event_type: "message.received", id: "e3", payload: { from: { phone_number: person(1) }, to: [{ phone_number: SALON_NUMBER }], text: "Stop" } } };
-  assert.equal(handleTelnyx(db, reply), "done");
-  assert.equal(handleTelnyx(db, reply), "repeat");
+  assert.equal(await handleTelnyx(db, carrier, reply), "done");
+  assert.equal(await handleTelnyx(db, carrier, reply), "repeat");
   assert.equal(decide(db, SALON, person(1), "reminders").ok, false);
   assert.equal(one<{ n: number }>(db, "select count(*) as n from consent_events where action = 'revoked'")!.n, 1);
-  assert.equal(handleTelnyx(db, { data: { event_type: "message.received", id: "e4", payload: { from: { phone_number: person(1) }, to: [{ phone_number: "+15125559999" }], text: "Hi" } } }), "done");
-  assert.equal(handleTelnyx(db, "nonsense"), "ignored");
+  assert.equal(await handleTelnyx(db, carrier, { data: { event_type: "message.received", id: "e4", payload: { from: { phone_number: person(1) }, to: [{ phone_number: "+15125559999" }], text: "Hi" } } }), "done");
+  assert.equal(await handleTelnyx(db, carrier, "nonsense"), "ignored");
 });
 
 test("a text nobody reported on is asked about until there is an answer", async () => {
@@ -141,11 +141,11 @@ test("a text nobody reported on is asked about until there is an answer", async 
   await dispatch(db, carrier, claim(db, NOON), 3_000);
   const start = Date.now();
   mock.state.message = "sent";
-  assert.equal(await askAboutTexts(db, carrier, start), 0);
-  assert.equal(await askAboutTexts(db, carrier, start + 4_000), 1);
+  assert.equal(await askAboutMessages(db, carrier, start), 0);
+  assert.equal(await askAboutMessages(db, carrier, start + 4_000), 1);
   assert.equal(message(db).status, "sent");
   mock.state.message = "delivery_unconfirmed";
-  await askAboutTexts(db, carrier, start + 60_000);
+  await askAboutMessages(db, carrier, start + 60_000);
   assert.deepEqual([message(db).status, message(db).reason, message(db).check_at], ["sent", "unconfirmed", null]);
 });
 
@@ -277,4 +277,14 @@ test("a carrier without onboarding still works with a number bought in its own a
   sendText(db, id, { to: person(1), body: "Hello there", kind: "reminders" }, null, NOON);
   await dispatch(db, carrier, claim(db, NOON));
   assert.deepEqual(sent, [person(1)]);
+});
+
+test("a refusal is recognized even when it was made by another copy of the code", () => {
+  class Copy extends Error {
+    override readonly name = "ProviderError";
+    readonly unknown = false;
+  }
+  assert.ok(new Copy("No.") instanceof ProviderError);
+  assert.ok(new ProviderError("No.") instanceof ProviderError);
+  assert.ok(!(new Error("No.") instanceof ProviderError));
 });

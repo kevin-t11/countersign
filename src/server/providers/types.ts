@@ -1,4 +1,6 @@
-export type Outgoing = { id: string; customer_id: string; to: string; from: string; body: string };
+import type { Channel } from "../types.ts";
+
+export type Outgoing = { id: string; customer_id: string; channel: Channel; to: string; from: string; subject: string | null; body: string };
 
 export type Handoff =
   | { id: string; outcome: "accepted"; carrierId?: string }
@@ -14,14 +16,49 @@ export type Final = { status: "delivered" | "failed" | "unconfirmed"; reason: st
  */
 export interface Carrier {
   readonly name: string;
+  /** Texts. */
   send(texts: Outgoing[]): Promise<Handoff[]>;
   /** What became of a text, or null while it is still on its way. */
   check?(carrierId: string): Promise<Final | null>;
   /** Buying numbers and registering businesses. Absent when that is done in the carrier's own app. */
   readonly onboarding?: Onboarding;
+  readonly email?: EmailService;
+  readonly calls?: CallService;
 }
 
-export type OnReport = (id: string, status: "delivered" | "failed", reason: string | null) => void;
+export type OutgoingEmail = Outgoing & { subject: string; name: string; replyTo: string; unsubscribeUrl: string };
+
+export type DnsRecord = { purpose: string; type: string; host: string; value: string; priority: number | null; required: boolean; found: boolean };
+export type DomainState = { status: "pending" | "verified" | "failed"; records: DnsRecord[]; reason: string | null };
+
+export interface EmailService {
+  /** Adds the domain, or finds it if it was added before, and returns its id. */
+  addDomain(domain: string): Promise<string>;
+  /** Looks at the DNS records again. */
+  checkDomain(domainId: string): Promise<DomainState>;
+  send(emails: OutgoingEmail[]): Promise<Handoff[]>;
+  check?(carrierId: string): Promise<Final | null>;
+}
+
+/** The two halves of a call. The team's phone rings first, then the person's. */
+export type Leg = "team" | "person";
+export type LegEvent = { callId: string; leg: Leg; legId: string } & (
+  | { type: "answered" }
+  /** The team pressed 1, so a person is there and not their voicemail. */
+  | { type: "confirmed" }
+  | { type: "declined" }
+  | { type: "ended"; cause: string }
+);
+
+export interface CallService {
+  /** Rings the team's phone and returns the id of that half. */
+  ringTeam(call: { id: string; from: string; to: string; person: string }): Promise<string>;
+  askToConnect(legId: string, callId: string, words: string): Promise<void>;
+  /** Rings the person and joins both halves when they answer. */
+  ringPerson(call: { id: string; from: string; to: string; teamLeg: string }): Promise<string>;
+  hangUp(legId: string): Promise<void>;
+  isAlive(legId: string): Promise<boolean>;
+}
 
 export type NumberOffer = { phone: string; place: string; upfront: number; monthly: number };
 
@@ -54,6 +91,15 @@ export type Filing = { state: "waiting" } | { state: "approved" } | { state: "re
 
 /** Thrown when the carrier says no to a request, with words a person can act on. */
 export class ProviderError extends Error {
+  override readonly name = "ProviderError";
+  /**
+   * The build puts this class in two bundles, the worker's and the pages', and
+   * the carrier made by one is used by the other. Checking the name instead of
+   * the class keeps a refusal from turning into a crash on the way.
+   */
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return value instanceof Error && value.name === "ProviderError";
+  }
   /** True when the request may have gone through even though no answer came back. */
   readonly unknown: boolean;
   constructor(message: string, unknown = false) {
@@ -68,6 +114,8 @@ export interface Onboarding {
   /** Null while the number isn't on the account yet. */
   getNumber(phone: string): Promise<{ id: string; state: "waiting" | "active" | "failed" } | null>;
   setTestMode(numberId: string, on: boolean): Promise<void>;
+  /** Where calls to this number ring. */
+  forwardCalls(numberId: string, phone: string): Promise<void>;
   fileBrand(business: Business, reference: string): Promise<string>;
   getBrand(brandId: string): Promise<Filing>;
   fileCampaign(campaign: Campaign): Promise<string>;

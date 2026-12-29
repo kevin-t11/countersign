@@ -1,7 +1,7 @@
-import { grantInTx, publishWording, revokeInTx } from "./consent.ts";
+import { decideCall, grantInTx, publishWording, revokeInTx } from "./consent.ts";
 import { one, run, tx, type Db } from "./db.ts";
 import { newId, sha256 } from "./ids.ts";
-import { sendText } from "./messages.ts";
+import { sendEmail, sendText } from "./messages.ts";
 import { claim } from "./worker.ts";
 import type { Kind, Source, Wording } from "./types.ts";
 
@@ -11,21 +11,24 @@ const HOUR = 3_600_000;
 
 const CUSTOMERS = [
   {
-    id: "bella-salon", name: "Bella Salon", from: "+15125550100", area: "512", site: "https://bellasalon.example",
+    id: "bella-salon", name: "Bella Salon", from: "+15125550100", area: "512", site: "https://bellasalon.example", address: "100 Congress Ave, Austin, TX 78701",
     reminders: ["Your haircut with Maya is tomorrow at 3 PM.", "Your color appointment is Friday at 11 AM.", "Maya is running 10 minutes late. Sorry!", "Thanks for coming in! See you in six weeks.", "Your 2 PM with Theo is confirmed.", "We moved your appointment to Thursday at 4 PM.", "Your gift card is at the front desk."],
     marketing: ["20% off color through Sunday.", "New openings this Saturday. Reply to book.", "Theo has two spots left on Friday."],
+    subjects: { reminders: ["Your appointment", "A note about your visit"], marketing: ["This week at Bella Salon", "New openings"] },
     about: { reminders: "appointment reminders", marketing: "offers and openings" },
   },
   {
-    id: "harbor-auto", name: "Harbor Auto Repair", from: "+12065550100", area: "206", site: "https://harborauto.example",
+    id: "harbor-auto", name: "Harbor Auto Repair", from: "+12065550100", area: "206", site: "https://harborauto.example", address: "400 Pine St, Seattle, WA 98101",
     reminders: ["Your car is ready for pickup until 6 PM.", "Your oil change is booked for Tuesday at 9 AM.", "We found worn brake pads. Reply to talk it over."],
     marketing: ["Winter tire swap, $60 this month."],
+    subjects: { reminders: ["About your car", "Your service booking"], marketing: ["Winter offers at Harbor Auto"] },
     about: { reminders: "updates about your car", marketing: "service offers" },
   },
   {
-    id: "peak-fitness", name: "Peak Fitness", from: "+13035550100", area: "303", site: "https://peakfitness.example",
+    id: "peak-fitness", name: "Peak Fitness", from: "+13035550100", area: "303", site: "https://peakfitness.example", address: "1600 Blake St, Denver, CO 80202",
     reminders: ["Your class with Jordan starts at 6 PM.", "Tomorrow's 7 AM class moved to Studio B."],
     marketing: ["Bring a friend free this week.", "Two spots left in the December challenge."],
+    subjects: { reminders: ["Your class", "A change to your class"], marketing: ["This month at Peak Fitness"] },
     about: { reminders: "class updates", marketing: "offers" },
   },
 ] as const;
@@ -36,6 +39,8 @@ export const EXAMPLES = [
   { id: "marcus", name: "Marcus", phone: "+15125550163", note: "Agreed to both, then replied STOP" },
   { id: "dana", name: "Dana", phone: "+15125550187", note: "Added from a spreadsheet, with no record" },
 ] as const;
+
+const PEOPLE = ["priya", "sam", "lena", "omar", "grace", "theo", "nina", "carlos", "ruth", "jordan"] as const;
 
 /** A moment `days` ago, in the afternoon across the US. */
 const daytime = (now: number, days: number, random: number) =>
@@ -50,9 +55,12 @@ function generator(seed: number) {
   };
 }
 
+/** Version 1 asked about texts only. Version 2 names every way the business reaches people. */
+const WAYS: Record<Kind, string> = { reminders: "by text or email", marketing: "by text, email or phone call" };
+
 const wordingFor = (name: string, about: string, kind: Kind, version: number) =>
   [
-    `I agree to get ${about} by text from ${name} at this number.`,
+    version > 1 ? `I agree to get ${about} ${WAYS[kind]} from ${name}.` : `I agree to get ${about} by text from ${name} at this number.`,
     version > 1 ? "Up to 4 texts a month. Message and data rates may apply." : "",
     kind === "marketing" ? "Agreeing is not a condition of purchase." : "",
     "Reply STOP to opt out.",
@@ -78,6 +86,12 @@ export function seed(db: Db, now = Date.now()) {
         db, "insert into registrations (customer_id, details, stage, submitted_at, updated_at) values (?, '{}', 'approved', ?, ?)",
         customer.id, now - 120 * DAY, now - 117 * DAY,
       );
+      const domain = new URL(customer.site).host;
+      run(db, "update customers set team_phone = ? where id = ?", `+1${customer.area}5550190`, customer.id);
+      run(
+        db, "insert into email_domains (customer_id, domain, sender, reply_to, postal_address, provider_id, status, created_at) values (?, ?, ?, ?, ?, ?, 'verified', ?)",
+        customer.id, domain, `hello@${domain}`, `team@${domain}`, customer.address, `sim-domain-${domain}-0`, now - 41 * DAY,
+      );
     }
   });
 
@@ -96,7 +110,7 @@ export function seed(db: Db, now = Date.now()) {
   const agree = (customer: (typeof CUSTOMERS)[number], phone: string, kind: Kind, at: number, source: Source = "web_form") => {
     const [first, second] = wordings.get(`${customer.id}/${kind}`)!;
     const proof = {
-      web_form: { pageUrl: `${customer.site}/book`, ip: `203.0.113.${1 + (Number(phone.slice(-3)) % 250)}`, userAgent: "Mobile Safari 19 on iPhone" },
+      web_form: { pageUrl: `${customer.site}/book`, ip: `203.0.113.${1 + (parseInt(sha256(phone).slice(0, 4), 16) % 250)}`, userAgent: "Mobile Safari 19 on iPhone" },
       keyword: { note: "Texted JOIN, from the sign at the front desk" },
       paper: { note: "Signed at the front desk, collected by Sam" },
       import: { note: "Mindbody export, column sms_opt_in_date" },
@@ -134,6 +148,52 @@ export function seed(db: Db, now = Date.now()) {
   sends.push({ customer: salon, phone: priya.phone, kind: "reminders", at: daytime(now, 1, 0.9) });
   sends.push({ customer: salon, phone: marcus.phone, kind: "reminders", at: daytime(now, 3, 0.5) });
 
+  // Its own generator, so adding emails and calls didn't change the texts.
+  const other = generator(11);
+  const oneOf = <T>(items: readonly T[]) => items[Math.floor(other() * items.length)];
+  const emails: Step[] = [];
+  const calls: Step[] = [];
+  for (const customer of CUSTOMERS) {
+    for (const name of PEOPLE) {
+      const email = `${name}.${customer.area}@example.com`;
+      const agreed = other() > 0.15;
+      if (agreed) {
+        const at = daytime(now, 14 + other() * 24, other());
+        agree(customer, email, "reminders", at);
+        if (other() > 0.25) agree(customer, email, "marketing", at + 5_000);
+        if (other() > 0.85) steps.push({ at: daytime(now, 1 + other() * 5, other()), run: (when) => void revokeInTx(db, { customerId: customer.id, phone: email, source: "request", note: "Used the unsubscribe link in an email" }, when) });
+      }
+      const kind: Kind = other() > 0.6 ? "marketing" : "reminders";
+      const [subject, bounces] = [oneOf(customer.subjects[kind]), other() > 0.93];
+      emails.push({ at: daytime(now, 1 + other() * 11, other()), run: (when) => {
+        const { body } = sendEmail(db, customer.id, { to: email, subject, body: oneOf(customer[kind]), kind }, null, when);
+        const id = (body.data as { message_id: string } | undefined)?.message_id;
+        if (!id) return;
+        run(
+          db, "update messages set status = ?, reason = ?, sent_at = ?, finished_at = ? where id = ?",
+          bounces ? "failed" : "delivered", bounces ? "bounced" : null, when + 300, when + 1_800, id,
+        );
+      } });
+    }
+    for (let n = 0; n < 9; n += 1) {
+      const phone = `+1${customer.area}5550${String(110 + n * 3 + (customer.area === "512" ? 1 : 0)).padStart(3, "0")}`;
+      const kind: Kind = other() > 0.75 ? "marketing" : "reminders";
+      const [answers, talk] = [other() > 0.3, (20 + Math.floor(other() * 240)) * 1_000];
+      calls.push({ at: daytime(now, 1 + other() * 9, other()), run: (when) => {
+        const decision = decideCall(db, customer.id, phone, kind);
+        const status = !decision.ok ? "refused" : answers ? "done" : "missed";
+        const answered = status === "done" ? when + 14_000 : null;
+        run(
+          db, `insert into calls (id, customer_id, recipient, sender, team_phone, kind, status, reason, consent_event_id, created_at, answered_at, finished_at)
+               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          newId("call"), customer.id, phone, customer.from, `+1${customer.area}5550190`, kind, status,
+          !decision.ok ? decision.code : answers ? null : "no_answer", decision.ok ? decision.eventId : null,
+          when, answered, answered ? answered + talk : when + (decision.ok ? 31_000 : 0),
+        );
+      } });
+    }
+  }
+
   // One transaction per run of consent steps, in time order, so the log reads the way it would have been written.
   const texts = sends.map(({ customer, phone, kind, at }): Step => ({
     at,
@@ -153,10 +213,10 @@ export function seed(db: Db, now = Date.now()) {
       }
     },
   }));
-  const isText = new Set(texts);
-  for (const step of [...steps, ...texts].sort((a, b) => a.at - b.at)) {
+  const isAlone = new Set([...texts, ...emails]);
+  for (const step of [...steps, ...calls, ...texts, ...emails].sort((a, b) => a.at - b.at)) {
     const at = Math.trunc(step.at);
-    if (isText.has(step)) step.run(at);
+    if (isAlone.has(step)) step.run(at);
     else tx(db, () => step.run(at));
   }
   run(db, "update customers set next_claim_at = 0");

@@ -1,5 +1,9 @@
 import { createPublicKey, verify } from "node:crypto";
-import { ProviderError, type Business, type Carrier, type Final, type Filing, type Handoff, type NumberOffer, type Outgoing } from "./types.ts";
+import { emailHtml } from "../text.ts";
+import {
+  ProviderError, type Business, type Carrier, type DomainState, type Final, type Filing, type Handoff, type Leg, type LegEvent, type NumberOffer, type Outgoing,
+  type OutgoingEmail,
+} from "./types.ts";
 
 type Json = Record<string, unknown>;
 type Answer = { status: number; body: Json };
@@ -13,7 +17,13 @@ const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "_").
 const REASONS: Record<string, string> = {
   "40300": "number_not_registered", "40301": "registration_suspended", "40302": "registration_suspended", "40310": "sending_too_fast",
   "40311": "daily_limit_reached", "40320": "blocked_as_spam", "40321": "link_blocked",
+  "10011": "daily_limit_reached", domain_graduation_limit_exceeded: "daily_limit_reached", reputation_suspended: "email_suspended",
+  recipient_suppressed: "address_blocked",
 };
+
+const EMAIL_EVENTS = ["email.delivered", "email.bounced", "email.failed", "email.complained", "email_domain.verified", "email_domain.degraded", "email_domain.suspended"];
+const ANSWER_WITHIN = 30;
+const LONGEST_CALL = 2 * 60 * 60;
 
 function errorOf({ status, body }: Answer): { code: string; words: string } {
   const [first] = list(body.errors);
@@ -29,7 +39,7 @@ const words = (value: unknown): string =>
 const APPROVED = new Set(["MNO_PROVISIONED", "MNO_ACCEPTED"]);
 const REFUSED = new Set(["TCR_FAILED", "TCR_SUSPENDED", "TCR_EXPIRED", "TELNYX_FAILED", "MNO_REJECTED", "MNO_PROVISIONING_FAILED"]);
 
-export function telnyx(options: { apiKey: string; profileId: string; webhookUrl: string | null; baseUrl?: string | null }): Carrier {
+export function telnyx(options: { apiKey: string; profileId: string; webhookUrl: string | null; callAppId?: string | null; baseUrl?: string | null }): Carrier {
   const base = options.baseUrl ?? "https://api.telnyx.com/v2";
 
   async function call(method: string, path: string, body?: Json, key?: string): Promise<Answer> {
@@ -59,24 +69,48 @@ export function telnyx(options: { apiKey: string; profileId: string; webhookUrl:
     return isObject(answer.body.data) ? answer.body.data : answer.body;
   }
 
-  async function sendOne(message: Outgoing): Promise<Handoff> {
+  async function handOver(id: string, path: string, body: Json): Promise<Handoff> {
     let answer: Answer;
     try {
-      answer = await call("POST", "/messages", {
-        from: message.from, to: message.to, text: message.body, messaging_profile_id: options.profileId,
-        ...(options.webhookUrl ? { webhook_url: options.webhookUrl, use_profile_webhooks: false } : {}),
-      }, message.id);
+      answer = await call("POST", path, body, id);
     } catch {
       // It may have gone out. The same id is an idempotency key at Telnyx, so asking again can't send it twice.
-      return { id: message.id, outcome: "retry", reason: "carrier_no_answer" };
+      return { id, outcome: "retry", reason: "carrier_no_answer" };
     }
     if (answer.status < 300) {
       const data = isObject(answer.body.data) ? answer.body.data : {};
-      return { id: message.id, outcome: "accepted", carrierId: text(data.id) || undefined };
+      return { id, outcome: "accepted", carrierId: text(data.id) || undefined };
     }
-    const retry = answer.status === 409 || answer.status === 429 || answer.status >= 500;
-    return { id: message.id, outcome: retry ? "retry" : "rejected", reason: errorOf(answer).code };
+    const reason = errorOf(answer).code;
+    // A daily limit is also a 429, but it lasts until midnight. Trying again in a few seconds won't help.
+    const retry = answer.status === 409 || (answer.status === 429 && !LASTING.has(reason)) || answer.status >= 500;
+    return { id, outcome: retry ? "retry" : "rejected", reason };
   }
+
+  const sendText = (message: Outgoing) => handOver(message.id, "/messages", {
+    from: message.from, to: message.to, text: message.body, messaging_profile_id: options.profileId,
+    ...(options.webhookUrl ? { webhook_url: options.webhookUrl, use_profile_webhooks: false } : {}),
+  });
+
+  const sendEmail = (email: OutgoingEmail) => handOver(email.id, "/email_messages", {
+    from: { email: email.from, name: email.name }, to: [{ email: email.to }], reply_to: email.replyTo, subject: email.subject,
+    text_body: email.body, html_body: emailHtml(email.body),
+    // Puts an unsubscribe button in Gmail and Apple Mail. It leads to the same consent log as the link in the text.
+    headers: { "List-Unsubscribe": `<${email.unsubscribeUrl}/now>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
+  });
+
+  /** Events carry this back, so each one says which call and which half it is about. */
+  const legState = (id: string, leg: Leg) => Buffer.from(JSON.stringify({ call: id, leg })).toString("base64");
+
+  async function dial(id: string, leg: Leg, body: Json): Promise<string> {
+    const started = await ask("POST", "/calls", {
+      connection_id: options.callAppId, timeout_secs: ANSWER_WITHIN, time_limit_secs: LONGEST_CALL, client_state: legState(id, leg),
+      command_id: `${id}-${leg}`, webhook_url: options.webhookUrl, webhook_url_method: "POST", ...body,
+    });
+    return text(started.call_control_id);
+  }
+
+  const command = (legId: string, action: string, body: Json) => ask("POST", `/calls/${encodeURIComponent(legId)}/actions/${action}`, body);
 
   const getOwned = async (phone: string) => {
     const answer = await call("GET", `/phone_numbers?${new URLSearchParams({ "filter[phone_number]": phone })}`);
@@ -86,7 +120,7 @@ export function telnyx(options: { apiKey: string; profileId: string; webhookUrl:
 
   return {
     name: "telnyx",
-    send: (texts) => Promise.all(texts.map(sendOne)),
+    send: (texts) => Promise.all(texts.map(sendText)),
     async check(carrierId) {
       const data = await ask("GET", `/messages/${encodeURIComponent(carrierId)}`);
       return finalOf(data);
@@ -95,7 +129,7 @@ export function telnyx(options: { apiKey: string; profileId: string; webhookUrl:
       async findNumbers(areaCode): Promise<NumberOffer[]> {
         const answer = await call("GET", `/available_phone_numbers?${new URLSearchParams([
           ["filter[country_code]", "US"], ["filter[national_destination_code]", areaCode], ["filter[phone_number_type]", "local"],
-          ["filter[features][]", "sms"], ["filter[limit]", "8"],
+          ["filter[features][]", "sms"], ["filter[features][]", "voice"], ["filter[limit]", "8"],
         ])}`);
         if (answer.status >= 400) throw new ProviderError(errorOf(answer).words);
         return list(answer.body.data).map((item) => {
@@ -121,6 +155,11 @@ export function telnyx(options: { apiKey: string; profileId: string; webhookUrl:
       },
       async setTestMode(numberId, on) {
         await ask("PATCH", `/phone_numbers/${encodeURIComponent(numberId)}/messaging`, { test_mode: on, messaging_profile_id: options.profileId });
+      },
+      async forwardCalls(numberId, phone) {
+        await ask("PATCH", `/phone_numbers/${encodeURIComponent(numberId)}/voice`, {
+          call_forwarding: { call_forwarding_enabled: true, forwards_to: phone, forwarding_type: "always" },
+        });
       },
       async fileBrand(business: Business) {
         const brand = await ask("POST", "/10dlc/brand", {
@@ -170,7 +209,88 @@ export function telnyx(options: { apiKey: string; profileId: string; webhookUrl:
         return { state: "waiting" };
       },
     },
+    email: {
+      async addDomain(domain) {
+        const existing = await call("GET", "/email_domains").catch(() => null);
+        const mine = list(existing?.body.data).find((item) => item.domain === domain && item.type !== "shared");
+        const id = text(mine?.id) || text((await ask("POST", "/email_domains", { domain })).id);
+        // Telnyx's own unsubscribe would block an address for every customer on the account, and this log wouldn't know why.
+        await ask("PATCH", `/email_domains/${encodeURIComponent(id)}`, { tracking: { open_tracking: false, click_tracking: false, unsubscribe_tracking: false } });
+        if (options.webhookUrl) {
+          const hooks = await call("GET", `/email_domains/${encodeURIComponent(id)}/webhooks`).catch(() => null);
+          if (!list(hooks?.body.data).some((hook) => hook.url === options.webhookUrl)) {
+            await ask("POST", `/email_domains/${encodeURIComponent(id)}/webhooks`, { url: options.webhookUrl, events: EMAIL_EVENTS });
+          }
+        }
+        return id;
+      },
+      checkDomain: async (id) => domainState(await ask("POST", `/email_domains/${encodeURIComponent(id)}/verify`)),
+      send: (emails) => Promise.all(emails.map(sendEmail)),
+      async check(carrierId) {
+        const { recipient_statuses: counts } = await ask("GET", `/email_messages/${encodeURIComponent(carrierId)}`);
+        return emailFinal(Object.keys(isObject(counts) ? counts : {})[0]);
+      },
+    },
+    calls: options.callAppId && options.webhookUrl ? {
+      ringTeam: ({ id, from, to }) => dial(id, "team", { from, to }),
+      async askToConnect(legId, callId, words) {
+        await command(legId, "gather_using_speak", {
+          payload: words, voice: "Telnyx.KokoroTTS.af", language: "en-US", valid_digits: "1", minimum_digits: 1, maximum_digits: 1, maximum_tries: 2,
+          timeout_millis: 8_000, client_state: legState(callId, "team"), command_id: `${callId}-ask`,
+        });
+      },
+      ringPerson: ({ id, from, to, teamLeg }) => dial(id, "person", { from, to, link_to: teamLeg, bridge_on_answer: true }),
+      async hangUp(legId) {
+        await command(legId, "hangup", {});
+      },
+      async isAlive(legId) {
+        const answer = await call("GET", `/calls/${encodeURIComponent(legId)}`);
+        if (answer.status >= 500 || answer.status === 429) throw new ProviderError("Telnyx didn't answer.", true);
+        return isObject(answer.body.data) && answer.body.data.is_alive === true;
+      },
+    } : undefined,
   };
+}
+
+const LASTING = new Set(["daily_limit_reached", "email_suspended"]);
+
+function domainState(domain: Json): DomainState {
+  const records = list(domain.dns_records).map((record) => ({
+    purpose: text(record.purpose), type: text(record.record_type), host: text(record.host), value: text(record.value),
+    priority: typeof record.priority === "number" ? record.priority : null, required: record.required === true, found: record.status === "verified",
+  })).filter((record) => record.purpose !== "mx");
+  if (domain.status === "verified") return { status: "verified", records, reason: null };
+  if (domain.status === "suspended") return { status: "failed", records, reason: "Telnyx suspended this domain. Their support can tell you why." };
+  const missing = records.filter((record) => record.required && !record.found).map((record) => record.purpose);
+  return { status: "pending", records, reason: domain.status === "degraded" ? `This domain worked before. A record is gone now: ${missing.join(" and ")}.` : null };
+}
+
+/** How an email ended, from an event name or a recipient's status. Null while it is still on its way. */
+export function emailFinal(status: unknown): Final | null {
+  switch (status) {
+    case "delivered": return { status: "delivered", reason: null };
+    case "bounced": return { status: "failed", reason: "bounced" };
+    case "expired": return { status: "failed", reason: "mailbox_unreachable" };
+    case "failed": case "gw_reject": case "cancelled": return { status: "failed", reason: "not_delivered" };
+    case "injection_timeout": return { status: "unconfirmed", reason: "unconfirmed" };
+    default: return null;
+  }
+}
+
+/** Turns a Telnyx call event into one of ours. Null for the ones that change nothing. */
+export function legEvent(type: string, payload: Json): LegEvent | null {
+  let state: unknown;
+  try {
+    state = JSON.parse(Buffer.from(text(payload.client_state), "base64").toString());
+  } catch {
+    return null;
+  }
+  if (!isObject(state) || typeof state.call !== "string" || (state.leg !== "team" && state.leg !== "person")) return null;
+  const about = { callId: state.call, leg: state.leg, legId: text(payload.call_control_id) } as const;
+  if (type === "call.answered") return { ...about, type: "answered" };
+  if (type === "call.hangup") return { ...about, type: "ended", cause: text(payload.hangup_cause) };
+  if (type === "call.gather.ended") return { ...about, type: payload.status === "valid" && payload.digits === "1" ? "confirmed" : "declined" };
+  return null;
 }
 
 /** Reads the outcome out of a Telnyx message, from a webhook or from asking. */

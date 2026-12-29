@@ -35,10 +35,10 @@ const FIT = [
 ] as const;
 
 const MEASURED = [
-  ["API, 1,000 texts per call", "23,000 texts a second"],
-  ["API, one text per call", "450 texts a second"],
-  ["Worker, checking again and handing over", "62,000 texts a second"],
-  ["Checking the log", "84,000 records a second"],
+  ["API, 1,000 texts per call", "52,000 texts a second"],
+  ["API, one text per call", "1,100 texts a second"],
+  ["Worker, checking again and handing over", "77,000 texts a second"],
+  ["Checking the log", "100,000 records a second"],
 ] as const;
 
 const TESTED = [
@@ -46,6 +46,7 @@ const TESTED = [
   ["Four workers on one queue", "1,000 texts, each sent exactly once"],
   ["A worker dies mid-send", "The same message id is handed over again, so the carrier can drop the repeat"],
   ["One customer sends a huge campaign", "Everyone else’s texts still go out on time"],
+  ["STOP while your team’s phone is ringing to call them", "Their phone never rings"],
   ["Someone edits or deletes a record", "The check names the first row that no longer matches"],
 ] as const;
 
@@ -53,8 +54,9 @@ const MISSING = [
   "Separate logins. Live mode has one password for the whole dashboard.",
   "Phone numbers that change owners. A yes should expire when the FCC’s database says the number was reassigned.",
   "State holidays in quiet hours. Your table has them and mine doesn’t.",
-  "The API on its own server. One text per call stops at about 450 a second, and most of that is Next.js. The checks alone do 8,400.",
+  "The API on its own server. One text per call stops at about 1,100 a second, and most of that is Next.js. The checks alone do 11,000.",
   "More than one machine. It runs on SQLite so you can start it with one command. Ready’s size needs Postgres.",
+  "Bulk email, call recording and a call button in the browser. You have all three.",
   "A live run against your API. The Ready connection follows your docs and passes against a mock server.",
 ] as const;
 
@@ -107,7 +109,7 @@ export default function ReadyPage() {
         </Section>
 
         <div className="grid gap-x-12 gap-y-10 lg:grid-cols-2">
-          <Section title="How fast it is" description="One process on a 4-core machine, with a carrier that answers at once. A million texts a day averages 12 a second.">
+          <Section title="How fast it is" description="One Bun process on a 4-core machine, with a carrier that answers at once. A million texts a day averages 12 a second.">
             <Pairs rows={MEASURED} />
           </Section>
           <Section title="What the tests cover" description="Each of these is a case that would hurt a real customer.">

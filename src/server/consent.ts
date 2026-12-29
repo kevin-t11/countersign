@@ -1,5 +1,6 @@
 import { all, one, run, tx, type Db } from "./db.ts";
 import { newId, sha256, stableJson } from "./ids.ts";
+import { isEmail } from "./text.ts";
 import { ApiError, KINDS, type ConsentEvent, type Kind, type Source, type Wording } from "./types.ts";
 import { emit } from "./webhooks.ts";
 
@@ -88,6 +89,13 @@ function resolveWording(db: Db, grant: Grant): { id: string | null; body: string
   return { id: wording.id, body: wording.body };
 }
 
+const EMAIL = /\be-?mails?\b/i;
+const CALLS = /\bcall(s|ing)?\b/i;
+/** "Email us with questions" or "call (512) 555-0100" is how to reach the business. It agrees to nothing. */
+const REACH_US = /\b(call|e-?mail)\s+(us\b|\S+@\S+|\(?\+?\d)/gi;
+
+const mentions = (wording: string | null, way: RegExp) => way.test((wording ?? "").replace(REACH_US, ""));
+
 /** Records a yes. Call grantConsent unless you already hold a transaction. */
 export function grantInTx(db: Db, grant: Grant, now: number): GrantResult {
   if (grant.source === "reply" || grant.source === "request") {
@@ -100,6 +108,12 @@ export function grantInTx(db: Db, grant: Grant, now: number): GrantResult {
     throw new ApiError(
       422, "proof_incomplete", `A ${grant.source.replace("_", " ")} record needs ${missing.join(", ")}.`,
       missing.map((field) => FIX[field]).join(" "), { missing },
+    );
+  }
+  if (isEmail(grant.phone) && !mentions(wording.body, EMAIL)) {
+    throw new ApiError(
+      422, "wording_without_email", "The sentence they agreed to doesn't mention email.",
+      "A yes to texts isn't a yes to email. Ask with a sentence that says email, then record that one.",
     );
   }
   const happenedAt = grant.happenedAt ?? now;
@@ -130,7 +144,7 @@ export function grantInTx(db: Db, grant: Grant, now: number): GrantResult {
 
 export const grantConsent = (db: Db, grant: Grant, now = Date.now()) => tx(db, () => grantInTx(db, grant, now));
 
-/** Records a no for every kind of text. It takes effect for texts already waiting to go out. */
+/** Records a no for everything sent to that phone or inbox. It takes effect for messages already waiting to go out. */
 export function revokeInTx(
   db: Db, input: { customerId: string; phone: string; source: "reply" | "request"; note: string; happenedAt?: number }, now: number,
 ): ConsentEvent {
@@ -151,35 +165,58 @@ export type Decision =
   | { ok: true; eventId: string }
   | { ok: false; code: "consent_missing" | "consent_wrong_kind" | "opted_out"; message: string; fix: string };
 
-const REFUSALS = {
-  consent_missing: {
-    message: "There is no record of this person agreeing to texts.",
-    fix: "Record how they agreed with POST /v1/consent, then send again with a new Idempotency-Key.",
-  },
-  opted_out: {
-    message: "This person opted out.",
-    fix: "Don't text them. They can opt in again with a form or a keyword.",
-  },
+const NO_RECORD = {
+  message: "There is no record of this person agreeing to texts.",
+  fix: "Record how they agreed with POST /v1/consent, then send again with a new Idempotency-Key.",
 };
+const OPTED_OUT = { message: "This person opted out.", fix: "Don't contact them. They can opt in again themselves, on a form or with a keyword." };
 
 /** The gate. Nothing goes out unless this finds a yes for this number and this kind of text. */
 export function decide(db: Db, customerId: string, phone: string, kind: Kind): Decision {
   const rows = all<NowRow & { kind: Kind }>(
     db, "select kind, granted, event_id, since from consent_now where customer_id = ? and phone = ?", customerId, phone,
   );
-  return decideFrom(rows, kind);
+  const decision = decideFrom(rows, kind);
+  if (decision.ok || decision.code !== "consent_missing" || !isEmail(phone)) return decision;
+  return { ...decision, message: "There is no record of this person agreeing to email." };
 }
 
 export function decideFrom(rows: readonly { kind: Kind; granted: number; event_id: string }[], kind: Kind): Decision {
   const row = rows.find((item) => item.kind === kind);
   if (row?.granted) return { ok: true, eventId: row.event_id };
-  if (row) return { ok: false, code: "opted_out", ...REFUSALS.opted_out };
+  if (row) return { ok: false, code: "opted_out", ...OPTED_OUT };
   const other = rows.find((item) => item.granted);
-  if (!other) return { ok: false, code: "consent_missing", ...REFUSALS.consent_missing };
+  if (!other) return { ok: false, code: "consent_missing", ...NO_RECORD };
   return {
     ok: false, code: "consent_wrong_kind",
     message: `This person agreed to ${other.kind}, not ${kind}.`,
     fix: `Ask them to agree to ${kind}, or send this as ${other.kind} if that is what it is.`,
+  };
+}
+
+export type CallDecision =
+  | { ok: true; eventId: string | null }
+  | { ok: false; code: "opted_out" | "consent_missing" | "calls_not_agreed"; message: string; fix: string };
+
+/**
+ * Calls are one person ringing another, so the rule is different. Calling a
+ * customer about their own appointment needs no form. A sales call needs a yes,
+ * in words that mention calls. And someone who said stop isn't called for either.
+ */
+export function decideCall(db: Db, customerId: string, phone: string, kind: Kind): CallDecision {
+  const row = one<{ granted: number; event_id: string; wording: string | null }>(
+    db, `select n.granted, n.event_id, e.wording from consent_now n join consent_events e on e.id = n.event_id
+         where n.customer_id = ? and n.phone = ? and n.kind = ?`, customerId, phone, kind,
+  );
+  if (row && !row.granted) return { ok: false, code: "opted_out", ...OPTED_OUT };
+  if (kind === "reminders") return { ok: true, eventId: row?.event_id ?? null };
+  if (!row) {
+    return { ok: false, code: "consent_missing", message: "There is no record of this person agreeing to sales calls.", fix: "Record how they agreed first, or don't call to sell." };
+  }
+  if (mentions(row.wording, CALLS)) return { ok: true, eventId: row.event_id };
+  return {
+    ok: false, code: "calls_not_agreed", message: "This person agreed to offers, but the sentence they saw doesn't mention calls.",
+    fix: "Send it as a text, or ask them with a sentence that mentions calls.",
   };
 }
 

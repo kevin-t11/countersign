@@ -1,13 +1,13 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { consentAction, sendAction, stopAction, verifyAction, webhookAction, wordingAction } from "@/app/dashboard/actions";
+import { callAction, consentAction, emailAction, sendAction, stopAction, verifyAction, webhookAction, wordingAction } from "@/app/dashboard/actions";
 import { Button } from "@/components/ui/button";
 import { Choice, TextArea, TextField } from "@/components/ui/field";
 import { PlusIcon } from "@/components/ui/icons";
 import { Panel } from "@/components/ui/panel";
 import { Result } from "@/components/result";
-import { count } from "@/lib/format";
+import { count, formatPhone } from "@/lib/format";
 import type { Kind } from "@/server/types";
 import { ActionForm } from "./form";
 
@@ -30,6 +30,44 @@ export function SendForm({ customerId, isLive }: { customerId: string; isLive: b
   );
 }
 
+export function EmailForm({ customerId, isLive }: { customerId: string; isLive: boolean }) {
+  return (
+    <Panel trigger="Send an email" title="Send an email" description={isLive ? "This is a real email. The business’s address and an unsubscribe link are added at the end." : "This runs the real checks, and nobody gets an email. The business’s address and an unsubscribe link are added at the end."}>
+      <ActionForm action={emailAction.bind(null, customerId)} submit="Send email" pending="Checking…">
+        {(values) => (
+          <>
+            <TextField label="Email address" name="email" type="email" autoComplete="off" placeholder="priya@example.com" defaultValue={values.email} hint={isLive ? "The person has to have agreed to email." : "Try an address from the Consent page, then one that isn’t there."} />
+            <Choice label="Kind of email" name="kind" options={KINDS} defaultValue={kindOf(values.kind)} />
+            <TextField label="Subject" name="subject" autoComplete="off" maxLength={200} placeholder="Your haircut tomorrow" defaultValue={values.subject} />
+            <TextArea label="Email" name="body" rows={6} placeholder="See you tomorrow at 3 PM." defaultValue={values.body} />
+          </>
+        )}
+      </ActionForm>
+    </Panel>
+  );
+}
+
+export function CallForm({ customerId, teamPhone, isLive }: { customerId: string; teamPhone: string; isLive: boolean }) {
+  return (
+    <Panel
+      trigger="Call someone" title="Call someone"
+      description={`Your team’s phone, ${formatPhone(teamPhone)}, rings first. Press 1 and theirs rings.${isLive ? "" : " In the demo nobody’s phone rings, and the call plays itself."}`}
+    >
+      <ActionForm action={callAction.bind(null, customerId)} submit="Start call" pending="Ringing…">
+        {(values) => (
+          <>
+            <TextField label="Phone number" name="phone" type="tel" autoComplete="off" placeholder="(512) 555-0142" defaultValue={values.phone} />
+            <Choice label="What it’s about" name="kind" options={CALL_KINDS} defaultValue={kindOf(values.kind)} />
+            <p className="text-caption text-muted-foreground">A sales call needs a yes in words that mention calls. Nobody who opted out is called for either.</p>
+          </>
+        )}
+      </ActionForm>
+    </Panel>
+  );
+}
+
+const CALL_KINDS = [{ value: "reminders", label: "Their visit or order" }, { value: "marketing", label: "Sales" }] as const;
+
 const SOURCES = [{ value: "web_form", label: "Web form" }, { value: "keyword", label: "Keyword" }, { value: "paper", label: "Paper" }] as const;
 type FormSource = (typeof SOURCES)[number]["value"];
 const DETAIL: Record<FormSource, { label: string; placeholder: string }> = {
@@ -45,11 +83,11 @@ export function ConsentForm({ customerId, wording }: { customerId: string; wordi
       <ActionForm action={consentAction.bind(null, customerId)} submit="Save record" pending="Saving…">
         {(values) => (
           <>
-            <TextField label="Phone number" name="phone" type="tel" autoComplete="off" placeholder="(512) 555-0142" defaultValue={values.phone} />
+            <TextField label="Phone number or email address" name="contact" autoComplete="off" autoCapitalize="none" placeholder="(512) 555-0142" defaultValue={values.contact} />
             <Choice label="They agreed to" name="kind" options={KINDS} defaultValue={kindOf(values.kind)} />
             <Choice label="How they agreed" name="source" options={SOURCES} value={source} onChange={setSource} />
             <TextField key={source} label={DETAIL[source].label} name="detail" placeholder={DETAIL[source].placeholder} defaultValue={values.detail} />
-            <TextArea label="The exact sentence they saw" name="wording" defaultValue={values.wording ?? wording.reminders} hint="It’s saved word for word with this record." />
+            <TextArea label="The exact sentence they saw" name="wording" defaultValue={values.wording ?? wording.reminders} hint="It’s saved word for word with this record. For an email address, it has to mention email." />
           </>
         )}
       </ActionForm>
@@ -64,7 +102,7 @@ export function WordingForm({ customerId, wording }: { customerId: string; wordi
         {(values) => (
           <>
             <Choice label="Asks people to agree to" name="kind" options={KINDS} defaultValue={kindOf(values.kind)} />
-            <TextArea label="Sentence" name="body" defaultValue={values.body ?? wording.reminders} hint="Say who is texting, what about, and that they can reply STOP." />
+            <TextArea label="Sentence" name="body" defaultValue={values.body ?? wording.reminders} hint="Say who it’s from, what about, how you’ll reach them (text, email, phone call), and that they can reply STOP." />
           </>
         )}
       </ActionForm>

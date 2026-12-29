@@ -254,6 +254,9 @@ async function advanceNumber(db: Db, provider: Onboarding, number: PhoneNumber, 
   if (number.status === "pending") {
     const owned = await provider.getNumber(phone).catch(() => null);
     if (owned?.state === "active") {
+      const team = one<{ team_phone: string | null }>(db, "select team_phone from customers where id = ?", customerId)?.team_phone;
+      // The number works either way, so a failure here doesn't hold it up. Saving the team's phone again retries it.
+      if (team) await provider.forwardCalls(owned.id, team).catch((error: unknown) => console.error("forwarding:", error));
       tx(db, () => {
         settle("status = 'active', provider_id = ?, check_at = ?", owned.id, now);
         run(db, "update customers set from_number = coalesce(from_number, ?) where id = ?", phone, customerId);

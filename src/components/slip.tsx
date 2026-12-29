@@ -9,6 +9,7 @@ export type Permission = { wording: string; agreed: string; how: string };
 export type SlipProps = {
   heading: string;
   from: string;
+  subject?: string;
   body: string;
   result: { tone: Tone; label: string };
   detail: string;
@@ -17,27 +18,28 @@ export type SlipProps = {
   empty?: { title: string; detail: string };
 };
 
-/** A text and the permission that let it go out, as two halves of one slip. No permission, no second half. */
-export function Slip({ heading, from, body, result, detail, permission, empty }: SlipProps) {
+/** A message and the permission that let it go out, as two halves of one slip. No permission, no second half. */
+export function Slip({ heading, from, subject, body, result, detail, permission, empty }: SlipProps) {
   const refused = permission === null;
   return (
     <Card className="@container">
       <div className="grid @2xl:grid-cols-2">
-        <div className="flex flex-col gap-5 p-6 @lg:p-8">
+        <div className="flex min-w-0 flex-col gap-5 p-6 @lg:p-8">
           <div className="text-ui">
             <h3 className="font-semibold">{heading}</h3>
             <p className="text-muted-foreground">From {from}</p>
           </div>
-          <p className={cn("w-fit max-w-[34ch] rounded-panel rounded-es-sm bg-muted px-4 py-3", refused && "text-muted-foreground line-through decoration-1")}>
-            {body}
-          </p>
+          <div className={cn("w-fit max-w-[34ch] rounded-panel rounded-es-sm bg-muted px-4 py-3 wrap-anywhere", refused && "text-muted-foreground line-through decoration-1")}>
+            {subject ? <p className="mb-2 font-semibold">{subject}</p> : null}
+            <p className="whitespace-pre-line">{body}</p>
+          </div>
           <div className="mt-auto space-y-0.5 text-ui" aria-live="polite">
             <Result {...result} />
             <p className="text-muted-foreground">{detail}</p>
           </div>
         </div>
 
-        <div className="border-t border-dashed border-input/60 p-6 @lg:p-8 @2xl:border-t-0 @2xl:border-s">
+        <div className="min-w-0 border-t border-dashed border-input/60 p-6 @lg:p-8 @2xl:border-t-0 @2xl:border-s">
           {permission ? (
             <div className="flex h-full flex-col gap-5">
               <h3 className="text-ui font-semibold">Permission</h3>

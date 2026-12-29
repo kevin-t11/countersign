@@ -1,5 +1,6 @@
 export type Kind = "reminders" | "marketing";
 export type Source = "web_form" | "keyword" | "paper" | "import" | "reply" | "request";
+export type Channel = "text" | "email";
 export type MessageStatus = "queued" | "sending" | "sent" | "delivered" | "failed" | "refused";
 
 export const KINDS: readonly Kind[] = ["reminders", "marketing"];
@@ -9,6 +10,7 @@ export type Customer = {
   id: string;
   name: string;
   from_number: string | null;
+  team_phone: string | null;
   texts_per_second: number;
   created_at: number;
 };
@@ -26,6 +28,7 @@ export type ConsentEvent = {
   seq: number;
   id: string;
   customer_id: string;
+  /** A phone number, or an email address for a record about email. */
   phone: string;
   kind: Kind | "all";
   action: "granted" | "revoked";
@@ -45,9 +48,11 @@ export type ConsentEvent = {
 export type Message = {
   id: string;
   customer_id: string;
-  to_number: string;
-  from_number: string;
+  channel: Channel;
+  recipient: string;
+  sender: string;
   kind: Kind;
+  subject: string | null;
   body: string;
   sent_body: string;
   segments: number;

@@ -21,6 +21,11 @@ export function telnyxMock() {
     brand: { status: "OK", identityStatus: "VERIFIED" } as Json,
     campaign: { status: "ACTIVE", campaignStatus: "MNO_PROVISIONED" } as Json,
     link: { assignmentStatus: "ASSIGNED" } as Json,
+    /** Records the customer has added at their DNS host so far. */
+    dns: ["ownership", "dkim"] as string[],
+    email: "delivered",
+    aliveLegs: new Set<string>(),
+    domains: new Map<string, string>(),
     message: "delivered",
     fail: null as null | { path: string; status: number; error?: Json; hangUp?: boolean },
     owned: new Map<string, string>(),
@@ -48,6 +53,21 @@ export function telnyxMock() {
     }
 
     const id = () => `mock-${++count}`;
+    const domainOf = (domainId: string) => {
+      const domain = [...state.domains].find(([, item]) => item === domainId)![0];
+      const record = (purpose: string, host: string, value: string, required: boolean) => ({
+        id: `${domainId}-${purpose}`, purpose, record_type: purpose === "mx" ? "MX" : "TXT", host, value, priority: purpose === "mx" ? 10 : null, required,
+        status: purpose === "mx" ? "not_required" : state.dns.includes(purpose) ? "verified" : "pending",
+      });
+      const verified = ["ownership", "dkim"].every((purpose) => state.dns.includes(purpose));
+      return {
+        id: domainId, record_type: "email_domain", domain, type: "custom", status: verified ? "verified" : "pending", usable_for_sending: verified,
+        dns_records: [
+          record("ownership", domain, `telnyx-domain-verification=${domainId}`, true), record("dkim", `telnyx1._domainkey.${domain}`, "v=DKIM1; k=rsa; p=abc", true),
+          record("spf", domain, "v=spf1 include:spf.telnyx.com ~all", false), record("mx", domain, "mx.telnyx.com", false),
+        ],
+      };
+    };
     const route = `${request.method} ${path}`;
     if (route === "POST /messages") {
       const key = headers["idempotency-key"];
@@ -91,6 +111,37 @@ export function telnyxMock() {
     if (route.startsWith("GET /10dlc/campaign/")) return answer(200, { campaignId: path.split("/")[3], ...state.campaign });
     if (route === "POST /10dlc/phone_number_campaigns") return answer(200, { ...body, assignmentStatus: "PENDING_ASSIGNMENT" });
     if (route.startsWith("GET /10dlc/phone_number_campaigns/")) return answer(200, { phoneNumber: decodeURIComponent(path.split("/")[3]), ...state.link });
+    if (/^PATCH \/phone_numbers\/[^/]+\/voice$/.test(route)) return answer(200, { data: { ...body, record_type: "voice_settings" } });
+    if (route === "GET /email_domains") return answer(200, { data: [...state.domains.values()].map(domainOf) });
+    if (route === "POST /email_domains") {
+      const domain = String(body.domain);
+      if (state.domains.has(domain)) return refuse(422, "10015", "Validation failed", "domain has already been taken");
+      state.domains.set(domain, id());
+      return answer(201, { data: domainOf(state.domains.get(domain)!) });
+    }
+    if (route.startsWith("PATCH /email_domains/") || (route.startsWith("POST /email_domains/") && path.endsWith("/verify"))) return answer(200, { data: domainOf(path.split("/")[2]) });
+    if (route.startsWith("GET /email_domains/") && path.endsWith("/webhooks")) return answer(200, { data: [] });
+    if (route.startsWith("POST /email_domains/") && path.endsWith("/webhooks")) return answer(201, { data: { id: id(), record_type: "email_webhook", ...body } });
+    if (route === "POST /email_messages") {
+      const key = headers["idempotency-key"];
+      const messageId = state.keys.get(key) ?? id();
+      state.keys.set(key, messageId);
+      return answer(202, { data: { record_type: "email_message", id: messageId, status: "queued", from: body.from, to: body.to, subject: body.subject } });
+    }
+    if (route.startsWith("GET /email_messages/")) return answer(200, { data: { id: path.split("/")[2], record_type: "email_message", status: "completed", recipient_statuses: { [state.email]: 1 } } });
+    if (route === "POST /calls") {
+      const legId = `v3:${id()}`;
+      state.aliveLegs.add(legId);
+      return answer(200, { data: { record_type: "call", call_control_id: legId, call_leg_id: id(), call_session_id: id(), is_alive: false, client_state: body.client_state } });
+    }
+    if (/^POST \/calls\/[^/]+\/actions\//.test(route)) {
+      if (path.endsWith("/hangup")) state.aliveLegs.delete(decodeURIComponent(path.split("/")[2]));
+      return answer(200, { data: { result: "ok" } });
+    }
+    if (route.startsWith("GET /calls/")) {
+      const legId = decodeURIComponent(path.split("/")[2]);
+      return answer(200, { data: { record_type: "call", call_control_id: legId, is_alive: state.aliveLegs.has(legId) } });
+    }
     return refuse(404, "10005", "Resource not found", "The requested resource or URL could not be found.");
   });
 

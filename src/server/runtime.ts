@@ -5,7 +5,9 @@ import { recordDelivery } from "./messages.ts";
 import { ready } from "./providers/ready.ts";
 import { simulator } from "./providers/simulator.ts";
 import { telnyx } from "./providers/telnyx.ts";
-import type { Carrier } from "./providers/types.ts";
+import { recordLeg } from "./calls.ts";
+import { ProviderError, type Carrier, type Handoff } from "./providers/types.ts";
+import { formatPhone } from "../lib/format.ts";
 import { seed } from "./seed.ts";
 import { startWorker } from "./worker.ts";
 
@@ -37,18 +39,31 @@ function keepOnlyOwnKey(db: Db, live: Live) {
 }
 
 /**
- * The last check before a real phone rings. While a safe list is set, a text to
- * any other phone stops here, whichever page, API call or integration it came from.
+ * The last check before a real phone rings. While a safe list is set, a text,
+ * email or call to anyone else stops here, whichever page or API call it came from.
  */
 export function guard(carrier: Carrier, safeList: ReadonlySet<string> | null): Carrier {
   if (!safeList) return carrier;
+  const only = <T extends { id: string; to: string }>(send: (items: T[]) => Promise<Handoff[]>) => async (items: T[]): Promise<Handoff[]> => {
+    const allowed = items.filter((item) => safeList.has(item.to));
+    const stopped = items.filter((item) => !safeList.has(item.to));
+    const sent = allowed.length > 0 ? await send(allowed) : [];
+    return [...sent, ...stopped.map(({ id }) => ({ id, outcome: "rejected" as const, reason: "not_on_safe_list" }))];
+  };
+  const check = (...phones: string[]) => {
+    const stranger = phones.find((phone) => !safeList.has(phone));
+    if (stranger) throw new ProviderError(`${formatPhone(stranger)} isn't on your safe list, so it won't ring. Add it to SAFE_LIST first.`);
+  };
+  const { onboarding, email, calls } = carrier;
   return {
     ...carrier,
-    async send(texts) {
-      const allowed = texts.filter((text) => safeList.has(text.to));
-      const stopped = texts.filter((text) => !safeList.has(text.to));
-      const sent = allowed.length > 0 ? await carrier.send(allowed) : [];
-      return [...sent, ...stopped.map(({ id }) => ({ id, outcome: "rejected" as const, reason: "not_on_safe_list" }))];
+    send: only(carrier.send),
+    email: email && { ...email, send: only(email.send) },
+    onboarding: onboarding && { ...onboarding, forwardCalls: async (id, phone) => (check(phone), onboarding.forwardCalls(id, phone)) },
+    calls: calls && {
+      ...calls,
+      ringTeam: async (call) => (check(call.to, call.person), calls.ringTeam(call)),
+      ringPerson: async (call) => (check(call.to), calls.ringPerson(call)),
     },
   };
 }
@@ -59,11 +74,14 @@ export function getCarrier(): Carrier {
   if (!shared.countersignCarrier) {
     const live = getConfig();
     const db = getDb();
-    shared.countersignCarrier = !live
-      ? simulator((id, status, reason) => recordDelivery(db, id, status, reason))
+    const demo: Carrier = simulator({
+      onReport: (id, status, reason) => recordDelivery(db, id, status, reason),
+      onLeg: (event) => void recordLeg(db, demo.calls!, event),
+    });
+    shared.countersignCarrier = !live ? demo
       : guard(
           live.carrier === "telnyx"
-            ? telnyx({ apiKey: live.apiKey, profileId: live.profileId, webhookUrl: telnyxWebhook(live), baseUrl: live.baseUrl })
+            ? telnyx({ apiKey: live.apiKey, profileId: live.profileId, webhookUrl: telnyxWebhook(live), callAppId: live.callAppId, baseUrl: live.baseUrl })
             : ready({ apiKey: live.apiKey, baseUrl: live.baseUrl }),
           live.safeList,
         );

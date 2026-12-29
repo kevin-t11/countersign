@@ -2,17 +2,19 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { StopButton } from "@/components/dashboard/forms";
-import { TextsTable } from "@/components/dashboard/texts-table";
+import { CallsTable } from "@/components/dashboard/calls-table";
+import { MessagesTable } from "@/components/dashboard/messages-table";
 import { Card, Empty, Page, PageHeader, Section } from "@/components/page";
 import { Result } from "@/components/result";
 import { ArrowLeftIcon } from "@/components/ui/icons";
-import { formatPhone, fullTime, zoneOf } from "@/lib/format";
-import { KIND_LABEL, SOURCE_LABEL } from "@/lib/words";
+import { formatContact, fullTime, zoneOf } from "@/lib/format";
+import { CHANNEL, KIND_LABEL, SOURCE_LABEL } from "@/lib/words";
+import { listCallsTo } from "@/server/calls";
 import { getConfig } from "@/server/config";
 import { decide } from "@/server/consent";
 import { loadCustomer } from "@/server/page-data";
-import { getHistory, listTextsTo, type HistoryRow } from "@/server/queries";
-import { toE164 } from "@/server/text";
+import { getHistory, listMessagesTo, type HistoryRow } from "@/server/queries";
+import { isEmail, toContact } from "@/server/text";
 import { KINDS } from "@/server/types";
 
 export const metadata: Metadata = { title: "Person" };
@@ -22,7 +24,7 @@ function Event({ event, zone }: { event: HistoryRow; zone: string }) {
   return (
     <li className="space-y-3 p-6">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-ui">
-        <Result tone={agreed ? "good" : "bad"} label={agreed ? `Agreed to ${KIND_LABEL[event.kind].toLowerCase()}` : "Opted out of all texts"} />
+        <Result tone={agreed ? "good" : "bad"} label={agreed ? `Agreed to ${KIND_LABEL[event.kind].toLowerCase()}` : `Opted out of all ${isEmail(event.phone) ? "emails" : "texts and calls"}`} />
         <time dateTime={new Date(event.happened_at).toISOString()} className="text-muted-foreground tabular-nums">{fullTime(event.happened_at, zone)}</time>
       </div>
       {event.wording ? <blockquote className="measure">“{event.wording}”</blockquote> : null}
@@ -39,12 +41,15 @@ function Event({ event, zone }: { event: HistoryRow; zone: string }) {
 
 export default async function PersonPage({ params }: PageProps<"/dashboard/[customer]/consent/[phone]">) {
   const { customer: id, phone: segment } = await params;
-  const { db, customer } = await loadCustomer(id);
-  const phone = toE164(segment);
+  const { db, customer, zone: customerZone } = await loadCustomer(id);
+  const phone = toContact(decodeURIComponent(segment));
   if (!phone) notFound();
-  const zone = zoneOf(phone);
+  const channel = isEmail(phone) ? "email" : "text";
+  const { title, one } = CHANNEL[channel];
+  const zone = channel === "email" ? customerZone : zoneOf(phone);
   const history = getHistory(db, customer.id, phone);
-  const texts = listTextsTo(db, customer.id, phone);
+  const messages = listMessagesTo(db, customer.id, phone);
+  const calls = listCallsTo(db, customer.id, phone);
   const allowed = KINDS.filter((kind) => decide(db, customer.id, phone, kind).ok);
 
   return (
@@ -54,11 +59,11 @@ export default async function PersonPage({ params }: PageProps<"/dashboard/[cust
           <ArrowLeftIcon /> Consent
         </Link>
         <PageHeader
-          title={formatPhone(phone)}
+          title={formatContact(phone)}
           description={allowed.length > 0
-            ? `${customer.name} can send this person ${allowed.map((kind) => KIND_LABEL[kind].toLowerCase()).join(" and ")}.`
-            : `${customer.name} can’t text this person.`}
-          action={allowed.length > 0 && !getConfig() ? <StopButton customerId={customer.id} phone={phone} /> : null}
+            ? `${customer.name} can ${one} this person ${allowed.map((kind) => KIND_LABEL[kind].toLowerCase()).join(" and ")}.`
+            : `${customer.name} can’t ${one} this person.`}
+          action={channel === "text" && allowed.length > 0 && !getConfig() ? <StopButton customerId={customer.id} phone={phone} /> : null}
         />
       </div>
       <Section title="History" description="Newest first. New events are added on top, and nothing here is ever changed.">
@@ -68,9 +73,10 @@ export default async function PersonPage({ params }: PageProps<"/dashboard/[cust
           <Empty title="Nothing on record">Nobody has recorded this person agreeing or opting out.</Empty>
         )}
       </Section>
-      {texts.length > 0 ? (
-        <Section title="Texts"><TextsTable customerId={customer.id} texts={texts} zone={zone} /></Section>
+      {messages.length > 0 ? (
+        <Section title={title}><MessagesTable customerId={customer.id} channel={channel} messages={messages} zone={zone} /></Section>
       ) : null}
+      {calls.length > 0 ? <Section title="Calls"><CallsTable customerId={customer.id} calls={calls} zone={zone} /></Section> : null}
     </Page>
   );
 }

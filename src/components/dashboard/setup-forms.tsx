@@ -2,7 +2,8 @@
 
 import { useActionState } from "react";
 import {
-  addCustomerAction, buyNumberAction, findNumbersAction, ownNumberAction, registerAction, testModeAction, type FormState,
+  addCustomerAction, buyNumberAction, checkDomainAction, emailSetupAction, findNumbersAction, ownNumberAction, registerAction, teamPhoneAction, testModeAction,
+  type FormState,
 } from "@/app/dashboard/actions";
 import { Button } from "@/components/ui/button";
 import { SelectField, TextArea, TextField } from "@/components/ui/field";
@@ -123,5 +124,53 @@ export function RegisterForm({ customerId, name, isLive, isRetry, saved }: {
         }}
       </ActionForm>
     </Panel>
+  );
+}
+
+export function EmailSetupForm({ customerId, saved }: { customerId: string; saved: Record<string, string> | null }) {
+  return (
+    <Panel
+      look={saved ? "secondary" : "primary"} trigger={saved ? "Change" : "Set up email"} title="Set up email"
+      description="Emails come from an address at the business’s own website, so people recognize them and mail apps trust them."
+    >
+      <ActionForm action={emailSetupAction.bind(null, customerId)} submit="Save" pending="Saving…">
+        {(typed) => {
+          const values = { ...saved, ...typed } as Record<string, string | undefined>;
+          return (
+            <>
+              <TextField label="Send from" name="sender" type="email" autoComplete="off" placeholder="hello@bellasalon.com" defaultValue={values.sender} hint="It doesn’t need an inbox. Gmail and other free addresses don’t work here." />
+              <TextField label="Replies go to" name="replyTo" type="email" autoComplete="email" placeholder="maya@bellasalon.com" defaultValue={values.replyTo} hint="An inbox someone reads." />
+              <TextField label="Business address" name="postalAddress" autoComplete="street-address" placeholder="100 Congress Ave, Austin, TX 78701" defaultValue={values.postalAddress} hint="US law asks for it in marketing emails. It’s added at the end of each one." />
+            </>
+          );
+        }}
+      </ActionForm>
+    </Panel>
+  );
+}
+
+export function CheckDomainButton({ customerId }: { customerId: string }) {
+  const [state, check, isPending] = useActionState(checkDomainAction.bind(null, customerId), null);
+  return (
+    <form action={check} className="flex flex-wrap items-center gap-3">
+      <Button type="submit" disabled={isPending}>{isPending ? "Checking…" : "Check again"}</Button>
+      <Message state={state} />
+    </form>
+  );
+}
+
+export function TeamPhoneForm({ customerId, phone }: { customerId: string; phone: string | null }) {
+  const [state, save, isPending] = useActionState(teamPhoneAction.bind(null, customerId), null);
+  return (
+    <div className="space-y-3">
+      <form action={save} className="flex flex-wrap items-end gap-3">
+        <TextField
+          key={phone} label="Your team’s phone" name="phone" type="tel" autoComplete="tel" placeholder="(512) 555-0142" className="w-52"
+          defaultValue={state?.values?.phone ?? (phone ? formatPhone(phone) : undefined)}
+        />
+        <Button type="submit" look={phone ? "secondary" : "primary"} disabled={isPending} className="min-h-11">{isPending ? "Saving…" : "Save"}</Button>
+      </form>
+      <Message state={state} />
+    </div>
   );
 }

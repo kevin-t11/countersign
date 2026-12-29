@@ -40,21 +40,25 @@ export default async function DevelopersPage({ params }: PageProps<"/dashboard/[
             ["POST /v1/messages", "Send one text, if the person agreed to that kind"],
             ["POST /v1/messages/bulk", "Send to up to 1,000 people and get back who was left out, and why"],
             ["GET /v1/messages/{id}/proof", "The text, the consent record behind it and its hash"],
-            ["POST /v1/consent", "Save how someone agreed"],
-            ["POST /v1/consent/revoke", "Save that someone asked to stop by phone or email"],
-            ["GET /v1/consent/{phone}", "What a person can be texted, and their history"],
+            ["POST /v1/emails", "Send one email, if the person agreed to email"],
+            ["POST /v1/calls", "Ring your team, then the person. GET shows how each call went"],
+            ["POST /v1/consent", "Save how someone agreed, for a phone or an email address"],
+            ["POST /v1/consent/revoke", "Save that someone asked to stop"],
+            ["GET /v1/consent/{phone or email}", "What a person can be sent, and their history"],
             ["GET /v1/consent/verify", "Recompute every hash in the log"],
             ["POST /v1/sub-accounts", "Add a customer"],
             ["GET /v1/numbers?area_code=512", "Numbers for sale in an area code"],
             ["POST /v1/numbers", "Buy a number for a customer"],
             ["POST /v1/registration", "File a customer with the carriers. GET shows where it stands"],
+            ["POST /v1/email-domain", "Set the address a customer emails from. GET shows the DNS records"],
+            ["POST /v1/team-phone", "The phone that rings first, and when people call back"],
             ["POST /v1/wordings", "Publish a new version of the sentence people agree to"],
           ].map(([call, does]) => (
             <Row key={call}><td className="font-mono text-caption">{call}</td><td className="text-muted-foreground md:whitespace-normal!">{does}</td></Row>
           ))}
         </Table>
       </Section>
-      <Section title="Webhook" description={endpoint ? `Events go to ${endpoint.url}` : "Get told when a text is delivered, fails, or someone opts in or out."}>
+      <Section title="Webhook" description={endpoint ? `Events go to ${endpoint.url}` : "Get told when a message is delivered or fails, a call ends, or someone opts in or out."}>
         <WebhookForm url={endpoint?.url ?? null} />
         {events.length > 0 ? (
           <Table label="Recent events" columns={["Event", "Result", "Your server said", "Tries", "Created"]}>

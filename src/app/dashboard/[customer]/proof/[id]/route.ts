@@ -5,7 +5,7 @@ import { getDb } from "@/server/runtime";
 import { ApiError } from "@/server/types";
 
 /** The proof as a file, for whoever may open the dashboard. */
-export async function GET(request: Request, { params }: RouteContext<"/dashboard/[customer]/texts/[id]/proof">) {
+export async function GET(request: Request, { params }: RouteContext<"/dashboard/[customer]/proof/[id]">) {
   await connection();
   const { customer, id } = await params;
   if (!isOwner(request.headers.get("authorization"))) return new Response("Sign-in required", { status: 403 });

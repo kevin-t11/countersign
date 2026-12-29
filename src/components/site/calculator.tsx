@@ -12,6 +12,8 @@ const ROWS = [
   { label: "Phone number", key: "number", format: money },
   { label: "Text sent, per segment", key: "textOut", format: perText },
   { label: "Text received, per segment", key: "textIn", format: perText },
+  { label: "1,000 emails", key: "email", format: (each: number) => money(each * 1_000) },
+  { label: "Calls, per minute", key: "callMinute", format: perText },
 ] as const;
 
 function Slider({ label, value, onChange, min, max, step }: { label: string; value: number; onChange: (value: number) => void; min: number; max: number; step: number }) {
@@ -34,7 +36,9 @@ export function Calculator() {
   const [customers, setCustomers] = useState(20);
   const [sent, setSent] = useState(1_000);
   const [received, setReceived] = useState(200);
-  const usage = { customers, sent, received };
+  const [emails, setEmails] = useState(0);
+  const [minutes, setMinutes] = useState(0);
+  const usage = { customers, sent, received, emails, minutes };
   const ours = monthlyBill(OURS, usage);
   const theirs = monthlyBill(READY, usage);
   const cost = monthlyBill(WHOLESALE, usage);
@@ -45,6 +49,8 @@ export function Calculator() {
         <Slider label="Customers on your platform" value={customers} onChange={setCustomers} min={1} max={200} step={1} />
         <Slider label="Texts each one sends" value={sent} onChange={setSent} min={0} max={10_000} step={100} />
         <Slider label="Replies each one gets" value={received} onChange={setReceived} min={0} max={5_000} step={50} />
+        <Slider label="Emails each one sends" value={emails} onChange={setEmails} min={0} max={10_000} step={100} />
+        <Slider label="Minutes each one calls" value={minutes} onChange={setMinutes} min={0} max={1_000} step={10} />
         <p className="text-caption text-muted-foreground">For 28 days, with texts of 160 characters or less.</p>
       </div>
       <div className="min-w-0 border-t border-border p-6 sm:p-8 lg:border-s lg:border-t-0">

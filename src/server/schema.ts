@@ -5,6 +5,10 @@
  * triggers refuse UPDATE and DELETE, and every row carries the hash of the row
  * before it, so a change made around the triggers still shows up in verifyLog.
  * consent_now is a lookup table built from it, so checking a text is one read.
+ *
+ * In both tables "phone" is how the person is reached: a phone number, or an
+ * email address when they agreed to email. The name is part of what gets
+ * hashed, so changing it would break every record written so far.
  */
 export const SCHEMA = `
 create table if not exists customers (
@@ -12,6 +16,8 @@ create table if not exists customers (
   name text not null,
   -- The number texts go out from. Null until the customer has one.
   from_number text,
+  -- The phone that rings first when the business calls someone, and when someone calls back.
+  team_phone text,
   texts_per_second integer not null default 10,
   next_claim_at integer not null default 0,
   created_at integer not null
@@ -75,12 +81,15 @@ create table if not exists consent_now (
   primary key (customer_id, phone, kind)
 ) strict, without rowid;
 
+-- Texts and emails. They differ in how they travel, not in what lets them go out.
 create table if not exists messages (
   id text primary key,
   customer_id text not null references customers(id),
-  to_number text not null,
-  from_number text not null,
+  channel text not null default 'text' check (channel in ('text', 'email')),
+  recipient text not null,
+  sender text not null,
   kind text not null,
+  subject text,
   body text not null,
   sent_body text not null,
   segments integer not null,
@@ -100,7 +109,7 @@ create table if not exists messages (
 ) strict;
 create index if not exists messages_due on messages (customer_id, send_after) where status = 'queued';
 create index if not exists messages_leased on messages (lease_until) where status = 'sending';
-create index if not exists messages_recent on messages (customer_id, created_at desc);
+create index if not exists messages_recent on messages (customer_id, channel, created_at desc);
 create index if not exists messages_consent on messages (consent_event_id);
 create index if not exists messages_carrier on messages (carrier_id) where carrier_id is not null;
 create index if not exists messages_check on messages (check_at) where check_at is not null;
@@ -131,6 +140,41 @@ create table if not exists registrations (
   submitted_at integer not null,
   updated_at integer not null
 ) strict;
+
+create table if not exists email_domains (
+  customer_id text primary key references customers(id),
+  domain text not null unique,
+  sender text not null,
+  reply_to text not null,
+  postal_address text not null,
+  provider_id text,
+  records text not null default '[]',
+  status text not null check (status in ('pending', 'verified', 'failed')),
+  reason text,
+  check_at integer,
+  created_at integer not null
+) strict;
+
+create table if not exists calls (
+  id text primary key,
+  customer_id text not null references customers(id),
+  recipient text not null,
+  sender text not null,
+  team_phone text not null,
+  kind text not null,
+  status text not null check (status in ('ringing_team', 'ringing_person', 'talking', 'done', 'missed', 'failed', 'refused')),
+  reason text,
+  consent_event_id text references consent_events(id),
+  -- The two halves of a call, by the carrier's ids.
+  team_leg text,
+  person_leg text,
+  check_at integer,
+  created_at integer not null,
+  answered_at integer,
+  finished_at integer
+) strict;
+create index if not exists calls_recent on calls (customer_id, created_at desc);
+create index if not exists calls_check on calls (check_at) where check_at is not null;
 
 create table if not exists carrier_events (
   id text primary key,
@@ -167,7 +211,7 @@ create table if not exists webhook_events (
 create index if not exists webhook_events_due on webhook_events (next_attempt_at) where status = 'pending';
 `;
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /**
  * Brings a version 0 database up to date without touching the consent log.
@@ -193,4 +237,14 @@ alter table messages add column check_at integer;
 export const FILL_FROM_VERSION_0 = `
 insert into phone_numbers (phone, customer_id, status, link, created_at) select from_number, id, 'active', 'linked', created_at from customers;
 insert into registrations (customer_id, details, stage, submitted_at, updated_at) select id, '{}', 'approved', created_at, created_at from customers;
+`;
+
+/** Version 2 added email and calls. */
+export const FROM_VERSION_1 = `
+alter table customers add column team_phone text;
+alter table messages rename column to_number to recipient;
+alter table messages rename column from_number to sender;
+alter table messages add column channel text not null default 'text' check (channel in ('text', 'email'));
+alter table messages add column subject text;
+drop index messages_recent;
 `;

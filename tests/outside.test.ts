@@ -75,7 +75,7 @@ test("the Ready adapter sends what Ready's docs ask for and reads its answers", 
     response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(answer));
   });
   const carrier = ready({ apiKey: "rsms_test_x", baseUrl: url, subAccountFor: () => "4812" });
-  const text = (n: number) => ({ id: `msg_${n}`, customer_id: "bella-salon", to: person(n), from: SALON_NUMBER, body: "Hello" });
+  const text = (n: number) => ({ id: `msg_${n}`, customer_id: "bella-salon", channel: "text" as const, subject: null, to: person(n), from: SALON_NUMBER, body: "Hello" });
   assert.deepEqual(await carrier.send([text(1), text(2), text(3)]), [
     { id: "msg_1", outcome: "accepted", carrierId: "1790" },
     { id: "msg_2", outcome: "rejected", reason: "landline_no_sms" },

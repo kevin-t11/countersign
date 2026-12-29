@@ -1,8 +1,8 @@
 # Countersign
 
-A texting API for software companies. No text goes out without the record of that person saying yes, and the record can't be quietly changed later.
+A texting, email and calling API for software companies. No text or email goes out without the record of that person saying yes, and the record can't be quietly changed later.
 
-It's a working prototype. Out of the box a simulated carrier takes the texts, so nobody gets one. [Real texts](#sending-real-texts) need a Telnyx account.
+It's a working prototype. Out of the box a simulated carrier takes everything, so nobody is texted, emailed or called. [The real thing](#sending-real-texts) needs a Telnyx account.
 
 ## Run it
 
@@ -20,7 +20,7 @@ Open http://localhost:3000. The demo data creates itself the first time.
 
 | Command | What it does |
 |---|---|
-| `bun run test` | 41 tests against a real database file, about a second |
+| `bun run test` | 64 tests against a real database file, about a second |
 | `bun run load` | Speed of the checks and the worker |
 | `bun run load:http` | Speed of the API over HTTP. Run `bun run build` first |
 | `bun run typecheck`, `bun run lint` | Types and lint |
@@ -32,7 +32,9 @@ Open http://localhost:3000. The demo data creates itself the first time.
 |---|---|
 | `src/server/consent.ts` | The consent log, the gate and the hash check. Start here |
 | `src/server/messages.ts` | Sending one, sending many, replies and proof |
-| `src/server/worker.ts` | Claiming texts, limits per customer, retries and crash recovery |
+| `src/server/calls.ts` | One call from start to end: the team's phone, press 1, the person's phone |
+| `src/server/email.ts` | Proving that a domain belongs to the business |
+| `src/server/worker.ts` | Claiming texts and emails, limits per customer, retries and crash recovery |
 | `src/server/quiet-hours.ts` | Texting hours by state and time zone |
 | `src/server/webhooks.ts` | Signed events, retries and blocking private addresses |
 | `src/server/onboarding.ts` | Buying numbers and registering businesses, without paying twice |
@@ -51,6 +53,14 @@ Open http://localhost:3000. The demo data creates itself the first time.
 **Consent is checked twice.** Once when the text is accepted, and again in the transaction that hands it to a worker. Someone who replies STOP while their text waits doesn't get it. What's left is the moment between that check and the carrier's own server.
 
 **A yes covers one kind of text.** Agreeing to reminders isn't agreeing to offers.
+
+**The sentence has to name the way you reach people.** A yes to texts isn't a yes to email, so an address is only accepted with wording that mentions email. A sales call needs wording that mentions calls. That's checked in the saved sentence itself.
+
+**Calling a customer about their own visit needs no form, but a no still counts.** It's a person ringing a person. Anyone who opted out isn't called, and that's checked again after the team picks up, just before the other phone rings.
+
+**Press 1 to connect.** Without it, a team member's voicemail would answer and a customer would be put through to it.
+
+**Unsubscribing goes into the same log.** Telnyx has its own unsubscribe list, but it covers the whole account, so leaving one business's emails would block every other customer's too. It's switched off, and the link and the mail app's button both lead here. Opening the link does nothing until the button is pressed, because mail filters open every link.
 
 **An import can't undo a STOP.** It's kept in the history and changes nothing. The person has to opt in again themselves.
 
@@ -78,7 +88,15 @@ Real texts cost money and reach real phones, so the server won't start in live m
 
 **Set `PUBLIC_URL` when the app is online.** Telnyx then reports deliveries, replies and registration news as they happen, and each report's signature is checked. Without it, the app asks for results every so often, and replies such as STOP don't reach it. Telnyx still blocks people who opted out.
 
-The connection follows [Telnyx's published specification](https://github.com/team-telnyx/openapi) and is tested against a stand-in server with the same answers. It has not been run with a real account yet. `CARRIER=ready` sends through Ready instead, with numbers and registration done in Ready's own app.
+## Email and calls
+
+Both use the same Telnyx account, and both need `PUBLIC_URL`: every email has an unsubscribe link that must open, and a call is steered by Telnyx's events. The safe list covers them too, so add your own inbox and phone to it.
+
+**Email.** On the Setup page, enter an address at the business's own website. The page then shows a few DNS records to add where that domain is managed. Once they're found, emails can go out. New domains start with a low daily limit at Telnyx, and it rises with use.
+
+**Calls.** In Telnyx, create a Voice API application with an outbound voice profile and put its id in `TELNYX_CALL_APP_ID`. On the Setup page, enter the team's phone. It rings first on every call you start, and it rings when someone calls the business's number. Calls aren't recorded.
+
+All of this follows [Telnyx's published specification](https://github.com/team-telnyx/openapi) and is tested against a stand-in server with the same answers. It has not been run with a real account yet. `CARRIER=ready` sends texts through Ready instead. Numbers, registration, email and calls are then done in Ready's own app.
 
 ## Settings
 
@@ -91,11 +109,12 @@ The connection follows [Telnyx's published specification](https://github.com/tea
 | `TELNYX_API_KEY`, `TELNYX_PROFILE_ID` | | Needed for `telnyx` |
 | `TELNYX_PUBLIC_KEY` | | Needed with `PUBLIC_URL`, to check that reports come from Telnyx |
 | `DASHBOARD_PASSWORD`, `API_KEY` | | Needed in live mode. The demo key stops working |
-| `SAFE_LIST` | | The only phones that may be texted, until `SEND_TO_ANYONE=yes` |
+| `TELNYX_CALL_APP_ID` | | Switches on calls. Needs `PUBLIC_URL` |
+| `SAFE_LIST` | | The only phones and inboxes that can be reached, until `SEND_TO_ANYONE=yes` |
 | `PUBLIC_URL` | | The address Telnyx reports to, starting with https:// |
 
 It needs a host with a disk that stays, such as Railway, Render or Fly. It won't work on Vercel, which has no permanent disk.
 
 ## Not done
 
-Email, calls, iMessage and GoHighLevel. Separate logins for each person, reassigned phone numbers, state holidays in quiet hours and billing. This isn't legal advice.
+iMessage and GoHighLevel. Sending one email to a whole list, answering emails here, call recording and a call button in the browser. Separate logins for each person, reassigned phone numbers, state holidays in quiet hours and billing. This isn't legal advice.

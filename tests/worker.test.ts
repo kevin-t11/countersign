@@ -9,7 +9,7 @@ import { claim, dispatch, releaseExpired } from "../src/server/worker.ts";
 import { addCustomer, agree, NOON, person, SALON, setup } from "./helpers.ts";
 
 const reminder = (to: string) => ({ to, body: "See you tomorrow at 3 PM.", kind: "reminders" });
-const status = (db: Db, to: string) => one<{ status: string; reason: string | null }>(db, "select status, reason from messages where to_number = ?", to);
+const status = (db: Db, to: string) => one<{ status: string; reason: string | null }>(db, "select status, reason from messages where recipient = ?", to);
 
 test("someone who replies STOP while their text waits doesn't get it", () => {
   const { db } = setup();

@@ -33,7 +33,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
       </header>
       <main id="main" className="flex-1 pt-10 pb-24 sm:pt-14">{children}</main>
       <footer className="flex flex-wrap justify-between gap-x-8 gap-y-2 border-t border-border py-6 text-caption text-muted-foreground">
-        <p>A working prototype. It sends no real texts and isn’t legal advice.</p>
+        <p>A working prototype. The demo reaches nobody, and none of this is legal advice.</p>
         <p>Not affiliated with Ready.</p>
       </footer>
     </div>

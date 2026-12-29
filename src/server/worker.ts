@@ -1,9 +1,11 @@
 import { all, one, run, tx, type Db } from "./db.ts";
-import type { Carrier, Outgoing } from "./providers/types.ts";
-import { recordDelivery } from "./messages.ts";
+import { askAboutCalls } from "./calls.ts";
+import { checkDueDomains } from "./email.ts";
+import type { Carrier, Handoff, Outgoing, OutgoingEmail } from "./providers/types.ts";
+import { recordDelivery, unsubscribeLink } from "./messages.ts";
 import { advance } from "./onboarding.ts";
 import { allowedClock } from "./quiet-hours.ts";
-import type { Kind } from "./types.ts";
+import type { Channel, Kind } from "./types.ts";
 import { deliverDue, emit } from "./webhooks.ts";
 
 const MINUTE = 60_000;
@@ -14,7 +16,7 @@ const MAX_ATTEMPTS = 5;
 type Due = Outgoing & { kind: Kind; granted: number | null };
 
 /**
- * Picks the texts that may go out now and leases them to this worker.
+ * Picks the texts and emails that may go out now and leases them to this worker.
  *
  * Each customer gets one turn a second and at most texts_per_second texts in
  * it. That keeps everyone under their carrier limit, and one customer's
@@ -40,13 +42,13 @@ export function claim(db: Db, now = Date.now()): Outgoing[] {
     );
     for (const turn of turns) {
       const due = all<Due>(
-        db, `select m.id, m.customer_id, m.to_number as "to", m.from_number as "from", m.sent_body as body, m.kind, n.granted
-             from messages m left join consent_now n on n.customer_id = m.customer_id and n.phone = m.to_number and n.kind = m.kind
+        db, `select m.id, m.customer_id, m.channel, m.recipient as "to", m.sender as "from", m.subject, m.sent_body as body, m.kind, n.granted
+             from messages m left join consent_now n on n.customer_id = m.customer_id and n.phone = m.recipient and n.kind = m.kind
              where m.customer_id = ? and m.status = 'queued' and m.send_after <= ? order by m.send_after limit ?`,
         turn.id, now, turn.texts_per_second,
       );
       for (const { kind, granted, ...text } of due) {
-        const allowed = allowedAt(text.to);
+        const allowed = text.channel === "text" ? allowedAt(text.to) : now;
         if (!granted) {
           run(db, "update messages set status = 'refused', reason = 'stopped_while_waiting', price_micros = 0, finished_at = ? where id = ?", now, text.id);
           emit(db, "message_failed", { message_id: text.id, status: "refused", error_reason: "stopped_while_waiting", kind }, now);
@@ -68,14 +70,32 @@ export function releaseExpired(db: Db, now = Date.now()): number {
   return run(db, "update messages set status = 'queued', lease_until = null where status = 'sending' and lease_until < ?", now);
 }
 
-export async function dispatch(db: Db, carrier: Carrier, texts: Outgoing[], firstCheck = MINUTE): Promise<void> {
-  if (texts.length === 0) return;
-  const results = await carrier.send(texts);
+/** What an email needs beyond its words. */
+function addressed(db: Db, email: Outgoing): OutgoingEmail {
+  const from = one<{ name: string; reply_to: string }>(
+    db, "select c.name, d.reply_to from customers c join email_domains d on d.customer_id = c.id where c.id = ?", email.customer_id,
+  )!;
+  return { ...email, subject: email.subject ?? "", name: from.name, replyTo: from.reply_to, unsubscribeUrl: unsubscribeLink(email.id) };
+}
+
+async function handOver(db: Db, carrier: Carrier, messages: Outgoing[]): Promise<Handoff[]> {
+  const { text = [], email = [] } = Object.groupBy(messages, (message): Channel => message.channel);
+  const [texts, emails] = await Promise.all([
+    text.length > 0 ? carrier.send(text) : [],
+    email.length === 0 ? []
+      : carrier.email?.send(email.map((item) => addressed(db, item))) ?? email.map(({ id }) => ({ id, outcome: "rejected" as const, reason: "email_not_available" })),
+  ]);
+  return [...texts, ...emails];
+}
+
+export async function dispatch(db: Db, carrier: Carrier, messages: Outgoing[], firstCheck = MINUTE): Promise<void> {
+  if (messages.length === 0) return;
+  const results = await handOver(db, carrier, messages);
   const now = Date.now();
   tx(db, () => {
     for (const result of results) {
       if (result.outcome === "accepted") {
-        const checkAt = carrier.check && result.carrierId ? now + firstCheck : null;
+        const checkAt = result.carrierId && (carrier.check || carrier.email?.check) ? now + firstCheck : null;
         run(
           db, "update messages set status = 'sent', sent_at = ?, carrier_id = ?, check_at = ?, lease_until = null where id = ? and status = 'sending'",
           now, result.carrierId ?? null, checkAt, result.id,
@@ -98,21 +118,22 @@ export async function dispatch(db: Db, carrier: Carrier, texts: Outgoing[], firs
 }
 
 /**
- * Asks the carrier about texts nobody reported on. Telnyx repeats a missed
+ * Asks the carrier about messages nobody reported on. Telnyx repeats a missed
  * webhook only once, right away, so a restart at the wrong moment would
- * otherwise leave a text "on its way" for good.
+ * otherwise leave one "on its way" for good.
  */
-export async function askAboutTexts(db: Db, carrier: Carrier, now = Date.now(), limit = 25): Promise<number> {
-  if (!carrier.check || !one(db, "select 1 from messages where check_at <= ? limit 1", now)) return 0;
-  const due = all<{ id: string; carrier_id: string; sent_at: number }>(
+export async function askAboutMessages(db: Db, carrier: Carrier, now = Date.now(), limit = 25): Promise<number> {
+  if (!one(db, "select 1 from messages where check_at <= ? limit 1", now)) return 0;
+  const due = all<{ id: string; channel: Channel; carrier_id: string; sent_at: number }>(
     db, `update messages set check_at = ? + min(max(? - sent_at, 3000), ?) where id in
-         (select id from messages where check_at <= ? order by check_at limit ?) returning id, carrier_id, sent_at`,
+         (select id from messages where check_at <= ? order by check_at limit ?) returning id, channel, carrier_id, sent_at`,
     now, now, 30 * MINUTE, now, limit,
   );
-  await Promise.all(due.map(async (text) => {
-    const final = await carrier.check!(text.carrier_id).catch(() => null);
-    if (final) recordDelivery(db, text.id, final.status, final.reason);
-    else if (now - text.sent_at > GIVE_UP) recordDelivery(db, text.id, "unconfirmed", "unconfirmed");
+  await Promise.all(due.map(async (message) => {
+    const check = message.channel === "email" ? carrier.email?.check : carrier.check;
+    const final = await check?.(message.carrier_id).catch(() => null);
+    if (final) recordDelivery(db, message.id, final.status, final.reason);
+    else if (now - message.sent_at > GIVE_UP) recordDelivery(db, message.id, "unconfirmed", "unconfirmed");
   }));
   return due.length;
 }
@@ -126,8 +147,10 @@ export function startWorker(db: Db, carrier: Carrier, options: { idleMs?: number
       try {
         const texts = claim(db);
         await dispatch(db, carrier, texts, firstCheck);
-        await askAboutTexts(db, carrier);
+        await askAboutMessages(db, carrier);
         if (carrier.onboarding) await advance(db, carrier.onboarding);
+        if (carrier.email) await checkDueDomains(db, carrier.email);
+        if (carrier.calls) await askAboutCalls(db, carrier.calls);
         const hooks = await deliverDue(db);
         releaseExpired(db);
         if (texts.length > 0 || hooks > 0) continue;

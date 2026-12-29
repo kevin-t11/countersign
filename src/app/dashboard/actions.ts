@@ -3,18 +3,20 @@
 import { refresh } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { setTeamPhone, startCall } from "@/server/calls";
 import { getConfig } from "@/server/config";
 import { grantConsent, publishWording, verifyLog, type LogCheck } from "@/server/consent";
-import { getCustomer, receiveText, sendText } from "@/server/messages";
+import { checkEmailDomain, setUpEmail } from "@/server/email";
+import { getCustomer, receiveText, sendEmail, sendText } from "@/server/messages";
 import type { Db } from "@/server/db";
 import { addCustomer, addOwnNumber, buyNumber, register, searchNumbers, setTestMode } from "@/server/onboarding";
 import { isOwner } from "@/server/owner";
 import type { NumberOffer } from "@/server/providers/types";
 import { getCarrier, getDb } from "@/server/runtime";
-import { toE164 } from "@/server/text";
+import { toContact, toE164 } from "@/server/text";
 import { ApiError, isKind, type Source } from "@/server/types";
 import { saveEndpoint } from "@/server/webhooks";
-import { weekdayTime, zoneOf } from "@/lib/format";
+import { formatPhone, weekdayTime, zoneOf } from "@/lib/format";
 
 export type FormState = { ok: boolean; message: string; values?: Record<string, string>; secret?: string; offers?: NumberOffer[] } | null;
 
@@ -61,6 +63,23 @@ export async function sendAction(customerId: string, _: FormState, form: FormDat
   });
 }
 
+export async function emailAction(customerId: string, _: FormState, form: FormData): Promise<FormState> {
+  return attempt(form, (db) => {
+    const { body } = sendEmail(db, customerId, { to: text(form, "email"), subject: text(form, "subject"), kind: kindFrom(form), body: text(form, "body") }, null);
+    if (body.success) return { ok: true, message: "On its way." };
+    return { ok: false, message: `Not sent. ${body.error}`, values: { email: text(form, "email"), subject: text(form, "subject"), kind: text(form, "kind"), body: text(form, "body") } };
+  });
+}
+
+export async function callAction(customerId: string, _: FormState, form: FormData): Promise<FormState> {
+  return attempt(form, async (db) => {
+    const { calls } = getCarrier();
+    if (!calls) throw new ApiError(409, "calls_off", "Calling isn’t set up.", "The Setup page says what’s missing.");
+    const call = await startCall(db, calls, customerId, { to: phoneFrom(form), kind: kindFrom(form) });
+    return { ok: true, message: `Ringing ${formatPhone(call.team_phone)}. Pick up and press 1.` };
+  });
+}
+
 const FORM_SOURCES: readonly Source[] = ["web_form", "keyword", "paper"];
 const MISSING_DETAIL: Partial<Record<Source, string>> = {
   web_form: "Enter the page the form is on.",
@@ -74,11 +93,13 @@ export async function consentAction(customerId: string, _: FormState, form: Form
     const source = FORM_SOURCES.find((item) => item === form.get("source")) ?? "web_form";
     const detail = text(form, "detail");
     if (!detail) throw new ApiError(422, "proof_incomplete", "This record has no evidence yet.", MISSING_DETAIL[source] ?? "");
+    const contact = toContact(form.get("contact"));
+    if (!contact) throw new ApiError(400, "invalid_contact", "That isn’t a US phone number or an email address.", "Enter one like (512) 555-0142 or priya@example.com.");
     const { open } = grantConsent(db, {
-      customerId, phone: phoneFrom(form), kind: kindFrom(form), source, wording: text(form, "wording") || null,
+      customerId, phone: contact, kind: kindFrom(form), source, wording: text(form, "wording") || null,
       ...(source === "web_form" ? { pageUrl: detail, ip: "203.0.113.50" } : { note: detail }),
     });
-    return { ok: true, message: open ? "Saved. This person can be texted now." : "Saved to the history. A later STOP still applies." };
+    return { ok: true, message: open ? "Saved. They can hear from you now." : "Saved to the history. Their later opt-out still applies." };
   });
 }
 
@@ -165,5 +186,29 @@ export async function registerAction(customerId: string, _: FormState, form: For
     const business = Object.fromEntries([...form].filter((entry): entry is [string, string] => typeof entry[1] === "string"));
     await register(db, onboarding(), customerId, { business, samples: [text(form, "sample1"), text(form, "sample2")] });
     return { ok: true, message: "Filed. This page shows each step as the carriers answer." };
+  });
+}
+
+export async function emailSetupAction(customerId: string, _: FormState, form: FormData): Promise<FormState> {
+  return attempt(form, async (db) => {
+    const { email } = getCarrier();
+    if (!email) throw new ApiError(409, "email_off", "Email isn’t available with this carrier.", "It works with Telnyx.");
+    await setUpEmail(db, email, customerId, { sender: text(form, "sender"), replyTo: text(form, "replyTo"), postalAddress: text(form, "postalAddress") });
+    return { ok: true, message: "Saved." };
+  });
+}
+
+export async function checkDomainAction(customerId: string, _: FormState, form: FormData): Promise<FormState> {
+  return attempt(form, async (db) => {
+    const { email } = getCarrier();
+    if (email) await checkEmailDomain(db, email, customerId);
+    return { ok: true, message: "Checked just now." };
+  });
+}
+
+export async function teamPhoneAction(customerId: string, _: FormState, form: FormData): Promise<FormState> {
+  return attempt(form, async (db) => {
+    const phone = await setTeamPhone(db, getCarrier().onboarding ?? null, customerId, text(form, "phone"));
+    return { ok: true, message: `Saved. Calls ring ${formatPhone(phone)}.` };
   });
 }

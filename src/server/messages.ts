@@ -1,11 +1,12 @@
-import { priceMicros } from "../lib/pricing.ts";
+import { EMAIL_MICROS, priceMicros } from "../lib/pricing.ts";
+import { getConfig, publicUrl } from "./config.ts";
 import { decide, decideFrom, matchesHash, revokeInTx } from "./consent.ts";
 import { all, one, run, tx, type Db } from "./db.ts";
 import { newId, sha256, stableJson } from "./ids.ts";
 import type { Final } from "./providers/types.ts";
 import { allowedClock, nextAllowed } from "./quiet-hours.ts";
-import { countSegments, isStop, toE164, withStopLine } from "./text.ts";
-import { ApiError, isKind, KINDS, type ConsentEvent, type Customer, type Kind, type Message } from "./types.ts";
+import { countSegments, isStop, toE164, toEmail, withStopLine } from "./text.ts";
+import { ApiError, isKind, KINDS, type Channel, type ConsentEvent, type Customer, type Kind, type Message } from "./types.ts";
 import { emit } from "./webhooks.ts";
 
 export const MAX_BULK = 1_000;
@@ -20,57 +21,98 @@ export function getCustomer(db: Db, id: string): Customer {
 }
 
 /** A text needs a number the carriers know. Throws with the step that is missing. */
-function requireSender(db: Db, customer: Customer): Customer & { from_number: string } {
+function requireNumber(db: Db, customer: Customer): string {
   const { from_number: from } = customer;
   if (!from) throw new ApiError(409, "number_missing", `${customer.name} has no phone number yet.`, "Get one on the Setup page.");
   const number = one<{ link: string; test_mode: number }>(db, "select link, test_mode from phone_numbers where phone = ?", from);
   if (number?.link !== "linked" && !number?.test_mode) {
     throw new ApiError(409, "registration_missing", `The carriers haven't approved ${customer.name} yet.`, "Finish registration on the Setup page. Most approvals take a few days.");
   }
-  return { ...customer, from_number: from };
+  return from;
 }
 
-type Draft = { to: string; body: string; kind: Kind; sentBody: string; segments: number };
+type EmailSender = { sender: string; postal_address: string; status: string };
 
-function checkBody(body: unknown, kind: unknown): Omit<Draft, "to"> {
-  if (typeof body !== "string" || !body.trim()) throw new ApiError(400, "invalid_body", "The text is empty.", "Send body, the words to text.");
-  if (!isKind(kind)) throw new ApiError(400, "invalid_kind", "kind says which permission this text relies on.", `Send kind as ${KINDS.join(" or ")}.`);
+/** An email needs a domain that is proven to be theirs, and a way out that works for whoever gets it. */
+function requireEmail(db: Db, customer: Customer): EmailSender {
+  const domain = one<EmailSender>(db, "select sender, postal_address, status from email_domains where customer_id = ?", customer.id);
+  if (!domain) throw new ApiError(409, "email_missing", `${customer.name} can't send email yet.`, "Add an email address on the Setup page.");
+  if (domain.status !== "verified") throw new ApiError(409, "email_domain_unverified", "The email domain isn't verified yet.", "Add the DNS records shown on the Setup page.");
+  if (getConfig() && !getConfig()!.publicUrl) {
+    throw new ApiError(409, "public_url_missing", "Every email needs an unsubscribe link, and that needs this app to be online.", "Put the app online and set PUBLIC_URL.");
+  }
+  return domain;
+}
+
+type Draft = { id: string; channel: Channel; sender: string; to: string; subject: string | null; body: string; kind: Kind; sentBody: string; segments: number; price: number };
+
+function checkBody(body: unknown, kind: unknown): Pick<Draft, "body" | "kind"> {
+  if (typeof body !== "string" || !body.trim()) throw new ApiError(400, "invalid_body", "The message is empty.", "Send body, the words to send.");
+  if (!isKind(kind)) throw new ApiError(400, "invalid_kind", "kind says which permission this message relies on.", `Send kind as ${KINDS.join(" or ")}.`);
+  return { body, kind };
+}
+
+function checkText(input: { body?: unknown; kind?: unknown }): Omit<Draft, "id" | "to" | "sender"> {
+  const { body, kind } = checkBody(input.body, input.kind);
   const sentBody = kind === "marketing" ? withStopLine(body) : body;
   const segments = countSegments(sentBody);
   if (segments > MAX_SEGMENTS) throw new ApiError(400, "body_too_long", `This text is ${segments} segments.`, `Keep it to ${MAX_SEGMENTS} segments, about 1,500 characters.`);
-  return { body, kind, sentBody, segments };
+  return { channel: "text", subject: null, body, kind, sentBody, segments, price: priceMicros(segments) };
 }
 
-function checkDraft(input: { to?: unknown; body?: unknown; kind?: unknown }): Draft {
+const INSERT = `insert into messages (id, customer_id, channel, recipient, sender, kind, subject, body, sent_body, segments, status, reason,
+  consent_event_id, send_after, held, price_micros, created_at, finished_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+function insert(db: Db, customerId: string, draft: Draft, now: number, sendAfter: number, consentId: string | null, reason: string | null) {
+  run(
+    db, INSERT, draft.id, customerId, draft.channel, draft.to, draft.sender, draft.kind, draft.subject, draft.body, draft.sentBody, draft.segments,
+    reason ? "refused" : "queued", reason, consentId, sendAfter, sendAfter > now ? 1 : 0,
+    reason ? 0 : draft.price, now, reason ? now : null,
+  );
+}
+
+type Input = { to?: unknown; subject?: unknown; body?: unknown; kind?: unknown };
+type Taken = Answer & { replayed: boolean };
+
+export function sendText(db: Db, customerId: string, input: Input, key: string | null, now = Date.now()): Taken {
+  const sender = requireNumber(db, getCustomer(db, customerId));
   const to = toE164(input.to);
   if (!to) throw new ApiError(400, "invalid_to", "to isn't a US phone number.", "Send it like +15125550142.");
-  return { to, ...checkBody(input.body, input.kind) };
+  const draft = { id: newId("msg"), sender, to, ...checkText(input) };
+  return take(db, customerId, draft, nextAllowed(to, now), key, now);
 }
 
-const INSERT = `insert into messages (id, customer_id, to_number, from_number, kind, body, sent_body, segments, status, reason,
-  consent_event_id, send_after, held, price_micros, created_at, finished_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const MAX_SUBJECT = 200;
+const MAX_EMAIL = 50_000;
 
-function insert(db: Db, customer: Customer & { from_number: string }, draft: Draft, now: number, sendAfter: number, consentId: string | null, reason: string | null): string {
+/** The same gate for email. Every one ends with who sent it, where they are, and a link that stops the next one. */
+export function sendEmail(db: Db, customerId: string, input: Input, key: string | null, now = Date.now()): Taken {
+  const customer = getCustomer(db, customerId);
+  const { sender, postal_address: address } = requireEmail(db, customer);
+  const to = toEmail(input.to);
+  if (!to) throw new ApiError(400, "invalid_to", "to isn't an email address.", "Send it like priya@example.com.");
+  const subject = typeof input.subject === "string" ? input.subject.trim() : "";
+  if (!subject || subject.length > MAX_SUBJECT || /[\r\n]/.test(subject)) {
+    throw new ApiError(400, "invalid_subject", "The email needs a subject.", `Send subject, one line of up to ${MAX_SUBJECT} characters.`);
+  }
+  const { body, kind } = checkBody(input.body, input.kind);
+  if (body.length > MAX_EMAIL) throw new ApiError(400, "body_too_long", "This email is too long.", `Keep it under ${MAX_EMAIL.toLocaleString("en-US")} characters.`);
   const id = newId("msg");
-  run(
-    db, INSERT, id, customer.id, draft.to, customer.from_number, draft.kind, draft.body, draft.sentBody, draft.segments,
-    reason ? "refused" : "queued", reason, consentId, sendAfter, sendAfter > now ? 1 : 0,
-    reason ? 0 : priceMicros(draft.segments), now, reason ? now : null,
-  );
-  return id;
+  const sentBody = `${body.trimEnd()}\n\n--\n${customer.name}, ${address}\nUnsubscribe: ${unsubscribeLink(id)}`;
+  // Email has no quiet hours. It waits in an inbox and wakes nobody.
+  return take(db, customerId, { id, channel: "email", sender, to, subject, body, kind, sentBody, segments: 1, price: EMAIL_MICROS }, now, key, now);
 }
+
+/** The id is 72 random bits, so it can't be guessed. It only ever stops email, so a forwarded link does no harm. */
+export const unsubscribeLink = (messageId: string) => `${publicUrl()}/u/${messageId}`;
 
 /**
- * Takes one text. The consent lookup, the message and the idempotency key are
+ * Takes one message. The consent lookup, the message and the idempotency key are
  * one transaction, so a retry with the same key gets the first answer even when
  * both requests arrive together.
  */
-export function sendText(
-  db: Db, customerId: string, input: { to?: unknown; body?: unknown; kind?: unknown }, key: string | null, now = Date.now(),
-): Answer & { replayed: boolean } {
-  const customer = requireSender(db, getCustomer(db, customerId));
-  const draft = checkDraft(input);
-  const requestHash = sha256(stableJson({ to: draft.to, body: draft.body, kind: draft.kind }));
+function take(db: Db, customerId: string, draft: Draft, sendAfter: number, key: string | null, now: number): Taken {
+  const requestHash = sha256(stableJson({ to: draft.to, subject: draft.subject ?? undefined, body: draft.body, kind: draft.kind }));
   if (key && key.length > 255) throw new ApiError(400, "idempotency_key_too_long", "Idempotency-Key is over 255 characters.", "Use a UUID.");
 
   return tx(db, () => {
@@ -79,26 +121,25 @@ export function sendText(
         db, "select request_hash, status, response from idempotency_keys where customer_id = ? and key = ?", customerId, key,
       );
       if (seen && seen.request_hash !== requestHash) {
-        throw new ApiError(409, "idempotency_key_reused", "This Idempotency-Key was used for a different text. Nothing was sent.", "Use a new key for each text.");
+        throw new ApiError(409, "idempotency_key_reused", "This Idempotency-Key was used for a different message. Nothing was sent.", "Use a new key for each message.");
       }
       if (seen) return { status: seen.status, body: JSON.parse(seen.response), replayed: true };
     }
 
     const decision = decide(db, customerId, draft.to, draft.kind);
-    const sendAfter = nextAllowed(draft.to, now);
-    const id = insert(db, customer, draft, now, sendAfter, decision.ok ? decision.eventId : null, decision.ok ? null : decision.code);
+    insert(db, customerId, draft, now, sendAfter, decision.ok ? decision.eventId : null, decision.ok ? null : decision.code);
     const answer: Answer = decision.ok
       ? {
           status: sendAfter > now ? 202 : 200,
           body: {
             success: true,
             data: {
-              message_id: id, status: sendAfter > now ? "held" : "queued", to: draft.to, segments: draft.segments,
+              message_id: draft.id, status: sendAfter > now ? "held" : "queued", to: draft.to, ...(draft.channel === "text" ? { segments: draft.segments } : {}),
               sent_body: draft.sentBody, consent_id: decision.eventId, send_at: sendAfter > now ? new Date(sendAfter).toISOString() : null,
             },
           },
         }
-      : { status: 403, body: { success: false, error: decision.message, error_code: decision.code, fix: decision.fix, message_id: id } };
+      : { status: 403, body: { success: false, error: decision.message, error_code: decision.code, fix: decision.fix, message_id: draft.id } };
     if (key) {
       run(
         db, "insert into idempotency_keys (customer_id, key, request_hash, status, response, created_at) values (?, ?, ?, ?, ?, ?)",
@@ -109,15 +150,15 @@ export function sendText(
   });
 }
 
-/** The same gate for up to 1,000 people at once. One person's missing record never blocks the rest. */
+/** The same gate for texts to up to 1,000 people at once. One person's missing record never blocks the rest. */
 export function sendBulk(
   db: Db, customerId: string, input: { recipients?: unknown; body?: unknown; kind?: unknown }, now = Date.now(),
 ): Answer {
-  const customer = requireSender(db, getCustomer(db, customerId));
+  const sender = requireNumber(db, getCustomer(db, customerId));
   if (!Array.isArray(input.recipients) || input.recipients.length === 0 || input.recipients.length > MAX_BULK) {
     throw new ApiError(400, "invalid_recipients", `recipients needs 1 to ${MAX_BULK} phone numbers.`, "Split a longer list into several calls.");
   }
-  const text = checkBody(input.body, input.kind);
+  const text = checkText(input);
   const invalid: unknown[] = [];
   const phones = new Set<string>();
   for (const value of input.recipients) {
@@ -139,7 +180,7 @@ export function sendBulk(
     for (const to of phones) {
       const decision = decideFrom(byPhone.get(to) ?? [], text.kind);
       const sendAfter = allowedAt(to);
-      insert(db, customer, { to, ...text }, now, sendAfter, decision.ok ? decision.eventId : null, decision.ok ? null : decision.code);
+      insert(db, customerId, { id: newId("msg"), sender, to, ...text }, now, sendAfter, decision.ok ? decision.eventId : null, decision.ok ? null : decision.code);
       if (!decision.ok) refused.push({ to, error_code: decision.code });
       else if (sendAfter > now) held += 1;
       else queued += 1;
@@ -167,8 +208,26 @@ export function receiveText(db: Db, input: { from: string; to: string; body: str
 }
 
 /**
- * Saves how a text ended. Reports can arrive twice, late or out of order, so
- * only a text still on its way changes. The one exception is a failure that
+ * Someone asked for no more email: with the link, their mail app's own button,
+ * or by marking one as spam. Asking twice changes nothing.
+ */
+export function unsubscribe(db: Db, by: { messageId: string } | { carrierId: string }, note: string, now = Date.now()): { customer: string; email: string } | null {
+  return tx(db, () => {
+    const [field, value] = "messageId" in by ? ["id", by.messageId] : ["carrier_id", by.carrierId];
+    const message = one<{ customer_id: string; recipient: string; name: string }>(
+      db, `select m.customer_id, m.recipient, c.name from messages m join customers c on c.id = m.customer_id where m.${field} = ? and m.channel = 'email'`, value,
+    );
+    if (!message) return null;
+    const { customer_id: customerId, recipient } = message;
+    const hasSomething = one(db, "select 1 from consent_now where customer_id = ? and phone = ? and granted = 1", customerId, recipient);
+    if (hasSomething) revokeInTx(db, { customerId, phone: recipient, source: "request", note }, now);
+    return { customer: message.name, email: recipient };
+  });
+}
+
+/**
+ * Saves how a message ended. Reports can arrive twice, late or out of order, so
+ * only a message still on its way changes. The one exception is a failure that
  * turns into a delivery, because some carriers try again by themselves.
  */
 export function recordDelivery(db: Db, id: string, status: Final["status"], reason: string | null, now = Date.now()) {

@@ -2,7 +2,7 @@ import { connection } from "next/server";
 import { getConfig } from "@/server/config";
 import { handleTelnyx } from "@/server/carrier-events";
 import { isFromTelnyx } from "@/server/providers/telnyx";
-import { getDb } from "@/server/runtime";
+import { getCarrier, getDb } from "@/server/runtime";
 
 const MAX_BODY = 200_000;
 
@@ -13,6 +13,6 @@ export async function POST(request: Request) {
   if (live?.carrier !== "telnyx" || !live.publicKey) return new Response("Not found", { status: 404 });
   const body = await request.text();
   if (body.length > MAX_BODY || !isFromTelnyx(live.publicKey, request.headers, body)) return new Response("Bad signature", { status: 403 });
-  handleTelnyx(getDb(), JSON.parse(body));
+  await handleTelnyx(getDb(), getCarrier(), JSON.parse(body));
   return new Response(null, { status: 200 });
 }

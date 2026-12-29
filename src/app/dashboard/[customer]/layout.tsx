@@ -22,15 +22,15 @@ export default function DashboardLayout({ children, params }: LayoutProps<"/dash
   );
 }
 
-/** Says whether a text from here costs money and reaches a real phone. */
+/** Says whether anything sent from here costs money and reaches a real person. */
 async function Mode({ params }: Pick<LayoutProps<"/dashboard/[customer]">, "params">) {
   await loadCustomer((await params).customer);
   const live = getConfig();
   return (
     <p className={live ? "text-caption font-medium text-warning lg:mt-auto" : "text-caption text-muted-foreground max-lg:hidden lg:mt-auto"}>
-      {!live ? "Demo data. No real texts are sent."
-        : live.safeList ? `Live. Real texts go out, only to the phones on your safe list (${live.safeList.size}).`
-        : "Live. Real texts go to anyone who agreed."}
+      {!live ? "Demo data. Nothing here reaches a real person."
+        : live.safeList ? `Live. Texts, emails and calls are real, and only reach your safe list (${live.safeList.size}).`
+        : "Live. Texts, emails and calls are real."}
     </p>
   );
 }

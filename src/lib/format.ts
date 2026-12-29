@@ -1,7 +1,20 @@
 import { areaOf } from "../server/areas.ts";
+import { isEmail } from "../server/text.ts";
 
 /** "+15125550142" becomes "(512) 555-0142". */
 export const formatPhone = (phone: string) => `(${phone.slice(2, 5)}) ${phone.slice(5, 8)}-${phone.slice(8)}`;
+
+/** A phone number the way people write it, or an email address as it is. */
+export const formatContact = (contact: string) => (isEmail(contact) ? contact : formatPhone(contact));
+
+/** The last part of a person's page address. */
+export const contactPath = (contact: string) => (isEmail(contact) ? encodeURIComponent(contact) : contact.slice(1));
+
+/** 90000 becomes "1:30". Rounds up, like the bill does. */
+export function duration(ms: number) {
+  const seconds = Math.ceil(ms / 1_000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
 
 export const zoneOf = (phone: string) => areaOf(phone).zones[0];
 

@@ -50,12 +50,12 @@ const TESTED = [
 ] as const;
 
 const MISSING = [
-  "Sign-in. The dashboard is open because it’s a demo.",
+  "Separate logins. Live mode has one password for the whole dashboard.",
   "Phone numbers that change owners. A yes should expire when the FCC’s database says the number was reassigned.",
   "State holidays in quiet hours. Your table has them and mine doesn’t.",
   "The API on its own server. One text per call stops at about 450 a second, and most of that is Next.js. The checks alone do 8,400.",
   "More than one machine. It runs on SQLite so you can start it with one command. Ready’s size needs Postgres.",
-  "A live run against your API. The Ready adapter follows your docs and passes against a mock server.",
+  "A live run against your API. The Ready connection follows your docs and passes against a mock server.",
 ] as const;
 
 function Pairs({ rows }: { rows: readonly (readonly [string, string])[] }) {

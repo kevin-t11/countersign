@@ -70,6 +70,14 @@ export function seed(db: Db, now = Date.now()) {
         db, "insert into customers (id, name, from_number, texts_per_second, created_at) values (?, ?, ?, ?, ?)",
         customer.id, customer.name, customer.from, 10, now - 120 * DAY,
       );
+      run(
+        db, "insert into phone_numbers (phone, customer_id, status, link, created_at) values (?, ?, 'active', 'linked', ?)",
+        customer.from, customer.id, now - 120 * DAY,
+      );
+      run(
+        db, "insert into registrations (customer_id, details, stage, submitted_at, updated_at) values (?, '{}', 'approved', ?, ?)",
+        customer.id, now - 120 * DAY, now - 117 * DAY,
+      );
     }
   });
 

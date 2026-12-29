@@ -18,6 +18,7 @@ export const tempPath = () => join(mkdtempSync(join(tmpdir(), "countersign-")), 
 
 export function addCustomer(db: Db, id: string, from: string, textsPerSecond = 10) {
   run(db, "insert into customers (id, name, from_number, texts_per_second, created_at) values (?, ?, ?, ?, ?)", id, id, from, textsPerSecond, NOON);
+  run(db, "insert into phone_numbers (phone, customer_id, status, link, created_at) values (?, ?, 'active', 'linked', ?)", from, id, NOON);
 }
 
 export function setup(textsPerSecond = 10) {

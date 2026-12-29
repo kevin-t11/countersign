@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { DashboardNav } from "@/components/dashboard/nav";
 import { Wordmark } from "@/components/site/shell";
+import { getConfig } from "@/server/config";
 import { loadCustomer } from "@/server/page-data";
 import { listCustomers } from "@/server/queries";
 
@@ -12,12 +13,25 @@ export default function DashboardLayout({ children, params }: LayoutProps<"/dash
         <Suspense fallback={<div className="h-28 lg:h-64" />}>
           <Navigation params={params} />
         </Suspense>
-        <p className="text-caption text-muted-foreground max-lg:hidden lg:mt-auto">Demo data. No real texts are sent.</p>
+        <Suspense fallback={null}><Mode params={params} /></Suspense>
       </div>
       <main id="main" className="min-w-0 pt-4 pb-24 lg:pt-7">
         {children}
       </main>
     </div>
+  );
+}
+
+/** Says whether a text from here costs money and reaches a real phone. */
+async function Mode({ params }: Pick<LayoutProps<"/dashboard/[customer]">, "params">) {
+  await loadCustomer((await params).customer);
+  const live = getConfig();
+  return (
+    <p className={live ? "text-caption font-medium text-warning lg:mt-auto" : "text-caption text-muted-foreground max-lg:hidden lg:mt-auto"}>
+      {!live ? "Demo data. No real texts are sent."
+        : live.safeList ? `Live. Real texts go out, only to the phones on your safe list (${live.safeList.size}).`
+        : "Live. Real texts go to anyone who agreed."}
+    </p>
   );
 }
 

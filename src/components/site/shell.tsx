@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ButtonLink } from "@/components/ui/button";
 
-export const DEMO_PATH = "/dashboard/bella-salon/texts";
+export const DEMO_PATH = "/dashboard";
 
 const LINKS = [
   { href: "/pricing", label: "Pricing" },

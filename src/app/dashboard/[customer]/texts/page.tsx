@@ -7,6 +7,7 @@ import { Empty, Page, PageHeader } from "@/components/page";
 import { ButtonLink } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { count } from "@/lib/format";
+import { getConfig } from "@/server/config";
 import { loadCustomer } from "@/server/page-data";
 import { countMessages, listMessages, OUTCOMES } from "@/server/queries";
 
@@ -27,15 +28,15 @@ export default async function TextsPage({ params, searchParams }: PageProps<"/da
   const page = Number(before);
   const { texts, next } = listMessages(db, customer.id, outcome, Number.isSafeInteger(page) && page > 0 ? page : null);
   const filter = outcome ? `show=${outcome}&` : "";
-  const moving = texts.filter((text) => text.status === "sending" || text.status === "sent" || (text.status === "queued" && !text.held));
+  const moving = texts.filter((text) => text.status === "sending" || (text.status === "sent" && !text.reason) || (text.status === "queued" && !text.held));
 
   return (
     <Page>
       <LiveRefresh waitingFor={moving.map((text) => `${text.id}:${text.status}`).join()} />
       <PageHeader
         title="Texts"
-        description={`${count(counts.sent)} went out, and ${counts.proven === counts.sent ? "every one has" : `${count(counts.proven)} have`} a consent record behind it. ${count(counts.refused)} were stopped.`}
-        action={<SendForm customerId={customer.id} />}
+        description={counts.sent === 0 ? "Nothing has gone out yet." : `${count(counts.sent)} went out, and ${counts.proven === counts.sent ? "every one has" : `${count(counts.proven)} have`} a consent record behind it. Stopped before sending: ${count(counts.refused)}.`}
+        action={<SendForm customerId={customer.id} isLive={getConfig() !== null} />}
       />
       <div className="space-y-4">
         <nav aria-label="Filter texts" className="flex flex-wrap gap-1">

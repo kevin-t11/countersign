@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Carrier } from "../src/server/carriers/types.ts";
+import type { Carrier } from "../src/server/providers/types.ts";
 import { grantInTx, verifyLog } from "../src/server/consent.ts";
 import { one, openDb, run, tx } from "../src/server/db.ts";
 import { MAX_BULK, sendBulk, sendText } from "../src/server/messages.ts";
@@ -31,9 +31,10 @@ function report(name: string, count: number, ms: number) {
 
 const perCustomer = TEXTS / CUSTOMERS;
 const customers = Array.from({ length: CUSTOMERS }, (_, n) => `customer-${n}`);
-customers.forEach((id, n) => run(
-  db, "insert into customers (id, name, from_number, texts_per_second, created_at) values (?, ?, ?, ?, ?)", id, id, phoneOf(n), 500, NOON,
-));
+customers.forEach((id, n) => {
+  run(db, "insert into customers (id, name, from_number, texts_per_second, created_at) values (?, ?, ?, ?, ?)", id, id, phoneOf(n), 500, NOON);
+  run(db, "insert into phone_numbers (phone, customer_id, status, link, created_at) values (?, ?, 'active', 'linked', ?)", phoneOf(n), id, NOON);
+});
 
 console.log(`${cpus().length} cores, ${TEXTS.toLocaleString("en-US")} texts, ${CUSTOMERS} customers, one process\n`);
 

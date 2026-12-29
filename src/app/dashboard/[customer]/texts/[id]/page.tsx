@@ -36,7 +36,7 @@ export default async function TextPage({ params }: PageProps<"/dashboard/[custom
   const result = resultOf(message);
   const phone = formatPhone(message.to_number);
   const now = decide(db, customer.id, message.to_number, message.kind);
-  const isMoving = !message.held && ["queued", "sending", "sent"].includes(message.status);
+  const isMoving = !message.held && message.reason !== "unconfirmed" && ["queued", "sending", "sent"].includes(message.status);
 
   return (
     <Page>

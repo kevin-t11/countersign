@@ -10,6 +10,7 @@ const PAGES = [
   { segment: "texts", label: "Texts" },
   { segment: "consent", label: "Consent" },
   { segment: "wording", label: "Wording" },
+  { segment: "setup", label: "Setup" },
   { segment: "developers", label: "Developers" },
 ] as const;
 
@@ -29,6 +30,7 @@ export function DashboardNav({ customers, customerId }: { customers: { id: strin
             {customers.map((customer) => <SelectItem key={customer.id} value={customer.id}>{customer.name}</SelectItem>)}
           </SelectContent>
         </Select>
+        <Link href="/dashboard/new" className="link inline-flex min-h-8 items-center text-caption">Add a customer</Link>
       </div>
       <nav aria-label="Dashboard" className="-mx-1 flex gap-1 overflow-x-auto px-1 py-1 lg:flex-col">
         {PAGES.map((page) => (

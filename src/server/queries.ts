@@ -7,9 +7,10 @@ export type Outcome = "sent" | "held" | "refused";
 export const OUTCOMES: readonly Outcome[] = ["sent", "held", "refused"];
 
 const WHERE: Record<Outcome, string> = {
-  sent: "status in ('sending', 'sent', 'delivered', 'failed') or (status = 'queued' and held = 0)",
+  sent: "status in ('sending', 'sent', 'delivered') or (status = 'failed' and sent_at is not null) or (status = 'queued' and held = 0)",
   held: "status = 'queued' and held = 1",
-  refused: "status = 'refused'",
+  // Also a text the carrier or the safe list turned away: it never left either.
+  refused: "status = 'refused' or (status = 'failed' and sent_at is null)",
 };
 
 export type MessageRow = Pick<

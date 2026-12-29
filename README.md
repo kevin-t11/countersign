@@ -2,7 +2,7 @@
 
 A texting API for software companies. No text goes out without the record of that person saying yes, and the record can't be quietly changed later.
 
-It's a working prototype. A simulated carrier takes the texts, so nobody gets one.
+It's a working prototype. Out of the box a simulated carrier takes the texts, so nobody gets one. [Real texts](#sending-real-texts) need a Telnyx account.
 
 ## Run it
 
@@ -20,7 +20,7 @@ Open http://localhost:3000. The demo data creates itself the first time.
 
 | Command | What it does |
 |---|---|
-| `npm test` | 27 tests against a real database file, about a second |
+| `npm test` | 41 tests against a real database file, about two seconds |
 | `npm run load` | Speed of the checks and the worker |
 | `npm run load:http` | Speed of the API over HTTP. Run `npm run build` first |
 | `npm run typecheck`, `npm run lint` | Types and lint |
@@ -35,7 +35,9 @@ Open http://localhost:3000. The demo data creates itself the first time.
 | `src/server/worker.ts` | Claiming texts, limits per customer, retries and crash recovery |
 | `src/server/quiet-hours.ts` | Texting hours by state and time zone |
 | `src/server/webhooks.ts` | Signed events, retries and blocking private addresses |
-| `src/server/carriers/` | The simulator, and an adapter that sends through Ready |
+| `src/server/onboarding.ts` | Buying numbers and registering businesses, without paying twice |
+| `src/server/config.ts` | Live mode and its safeguards |
+| `src/server/providers/` | Telnyx, Ready and the simulator |
 | `src/app/v1/` | The API routes. They only read the request and call `src/server` |
 | `src/app/dashboard/` | The dashboard |
 | `src/components/motion/` | [beUI](https://beui.dev) components, as its installer copied them in. `src/components/ui/` gives them this project's look |
@@ -60,27 +62,40 @@ Open http://localhost:3000. The demo data creates itself the first time.
 
 **SQLite.** It makes this one command to run. The worker's claim takes a write lock for the whole database, which is fine on one machine. On Postgres it would be `for update skip locked`.
 
-## Sending through Ready
+## Sending real texts
 
-`src/server/carriers/ready.ts` follows Ready's docs and is tested against a mock server. It has not been run against the live API.
+Real texts cost money and reach real phones, so the server won't start in live mode until every safeguard is set. If something is missing, it tells you what.
 
-```bash
-CARRIER=ready READY_API_KEY=rsms_test_... npm run dev
-```
+1. Open an account at [Telnyx](https://telnyx.com), add a card, and create a messaging profile. Copy its id and an API key.
+2. Copy `.env.example` to `.env.local` and fill in the live part. Put your own phone in `SAFE_LIST`.
+3. Run `npm run dev`, open http://localhost:3000/dashboard and sign in with any user name and your `DASHBOARD_PASSWORD`.
+4. Add a customer. On its Setup page, buy a number and register the business.
+5. Record consent for your own phone, then send it a text.
 
-With a live key this sends real texts and costs money.
+**Registration comes from the phone companies, and it takes days.** They block business texts from numbers that aren't registered, and they check the legal name and tax ID (EIN) against IRS records. Until it's approved, a number can only use test mode, which sends the carrier's own test message to the phone you verified with them.
+
+**The safe list is the last check before a phone rings.** While it's set, a text to any other phone stops, whether it came from the dashboard, the API or a list. Remove it with `SEND_TO_ANYONE=yes` when you're ready for real customers.
+
+**Set `PUBLIC_URL` when the app is online.** Telnyx then reports deliveries, replies and registration news as they happen, and each report's signature is checked. Without it, the app asks for results every so often, and replies such as STOP don't reach it. Telnyx still blocks people who opted out.
+
+The connection follows [Telnyx's published specification](https://github.com/team-telnyx/openapi) and is tested against a stand-in server with the same answers. It has not been run with a real account yet. `CARRIER=ready` sends through Ready instead, with numbers and registration done in Ready's own app.
 
 ## Settings
 
 | Variable | Default | |
 |---|---|---|
-| `DATABASE_PATH` | `data/countersign.db` | |
-| `DEMO` | on | `off` stops the demo data and closes the dashboard's actions, because there is no sign-in yet |
+| `DATABASE_PATH` | `data/countersign.db`, or `data/live.db` in live mode | Demo and real data never share a file |
+| `DEMO` | on | `off` stops the demo data and closes the dashboard |
 | `WORKER` | on | `off` when you run `npm run worker` on its own |
-| `CARRIER` | simulator | `ready` sends through Ready |
+| `CARRIER` | simulator | `telnyx` or `ready` switches on real texts |
+| `TELNYX_API_KEY`, `TELNYX_PROFILE_ID` | | Needed for `telnyx` |
+| `TELNYX_PUBLIC_KEY` | | Needed with `PUBLIC_URL`, to check that reports come from Telnyx |
+| `DASHBOARD_PASSWORD`, `API_KEY` | | Needed in live mode. The demo key stops working |
+| `SAFE_LIST` | | The only phones that may be texted, until `SEND_TO_ANYONE=yes` |
+| `PUBLIC_URL` | | The address Telnyx reports to, starting with https:// |
 
 It needs a host with a disk that stays, such as Railway, Render or Fly. It won't work on Vercel, which has no permanent disk.
 
 ## Not done
 
-Sign-in, reassigned phone numbers, state holidays in quiet hours, billing, number purchase and carrier registration. This isn't legal advice.
+Email, calls, iMessage and GoHighLevel. Separate logins for each person, reassigned phone numbers, state holidays in quiet hours and billing. This isn't legal advice.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { test } from "node:test";
-import type { Carrier, Outgoing } from "../src/server/carriers/types.ts";
+import type { Carrier, Outgoing } from "../src/server/providers/types.ts";
 import { revokeConsent } from "../src/server/consent.ts";
 import { all, one, openDb, run, type Db } from "../src/server/db.ts";
 import { sendBulk, sendText } from "../src/server/messages.ts";
